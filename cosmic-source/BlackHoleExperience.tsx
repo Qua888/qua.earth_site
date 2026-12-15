@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { accretionShader, createAccretionNoise } from './accretion-disk';
 import { COSMIC_ZOOM_GAIN, PINCH_MIN_DISTANCE, pinchZoomTarget } from './cosmic-navigation';
 import {
   createPortalGuidance, advancePortalGuidance,
@@ -13,7 +14,7 @@ import {
   type GuideChoice, type GuideStage,
 } from './cosmic-guide';
 
-const COSMIC_ENTRY_RADIUS = 3.35 * 1.3 * 1.15;
+const COSMIC_ENTRY_RADIUS = 10.6;
 // Seven finite octahedral generations, each separated by phi^4 in scale.
 const MATRIX_SCALE = ((1 + Math.sqrt(5)) / 2) ** 4;
 const MATRIX_ZOOM_END = 7.25;
@@ -21,7 +22,6 @@ const COSMIC_DETAIL_RADIUS = 38;
 const TIDAL_ZOOM_END = 7.4;
 const ORIGINAL_QUA_SITE_URL = '/original/index.html';
 const MOUSE_DRAG_SENSITIVITY = 0.0042;
-const POINTER_LOCK_MOUSE_SENSITIVITY = 0.002205;
 const BOX_REALM_NEAR_DISTANCE = 180;
 const PORTAL_TRANSITION_SECONDS = 4.05;
 const PORTAL_RETURN_SECONDS = 6.0;
@@ -50,7 +50,7 @@ const fragmentShader = /* glsl */ `
   varying vec2 vUv;
   uniform vec2 uResolution;
   uniform float uCosmicBeat;
-  uniform float uMusicBeat;
+  uniform float uCometBeat;
   uniform float uCometSeed;
   uniform float uAltBeat;
   uniform float uRealityMix;
@@ -105,7 +105,7 @@ const fragmentShader = /* glsl */ `
     return dot(samples, weights);
   }
 
-  vec3 outerMicroStarfield(vec3 direction) {
+  vec3 outerMicroStarfield(vec3 direction, vec2 lensOffset) {
     vec3 skyDirection = normalize(direction);
     vec2 skyUv = vec2(
       atan(skyDirection.z, skyDirection.x) * 0.159154943 + 0.5,
@@ -119,18 +119,32 @@ const fragmentShader = /* glsl */ `
       hash21(cell + 11.7),
       hash21(cell + 73.1)
     ) - 0.5;
-    float radius = length(local - offset * 0.7);
+    vec2 delta = local - offset * 0.7;
+    float radius = length(delta);
     float presence = step(0.9905, seed);
-    float pin = (1.0 - smoothstep(0.018, 0.095, radius)) * presence;
+    float edge = smoothstep(0.32, 1.05, length(lensOffset));
+    float pinWidth = mix(0.095, clamp(180.0 / uResolution.y, 0.13, 0.29), edge);
+    float pin = (1.0 - smoothstep(0.018, pinWidth, radius)) * presence;
     vec3 tint = mix(
       vec3(0.58, 0.72, 1.0),
       vec3(1.0, 0.8, 0.62),
       seed
     );
-    return mix(tint, vec3(1.0), 0.28) * pin * 1.28;
+    vec3 pinColor = mix(tint, vec3(1.0), 0.28) * pin * 1.28;
+    if (presence * edge > 0.0) {
+      // The unlensed pin stars stay legible even where bent sky rays stretch.
+      float hue = fract(seed * 371.0);
+      vec3 rimColor = mix(vec3(0.16, 0.58, 1.0), vec3(0.80, 0.18, 0.65), smoothstep(0.17, 0.55, hue));
+      rimColor = mix(rimColor, vec3(1.0, 0.43, 0.12), smoothstep(0.62, 0.94, hue));
+      pinColor = mix(pinColor, pin * rimColor * 1.8, edge * 0.86);
+      float aura = 1.0 - smoothstep(0.04, 0.39, radius);
+      float border = 1.0 - smoothstep(0.39, 0.50, max(abs(local.x), abs(local.y)));
+      pinColor += edge * border * aura * aura * rimColor * 1.15;
+    }
+    return pinColor;
   }
 
-  vec3 starfield(vec3 rd) {
+  vec3 starfield(vec3 rd, vec2 screenOffset) {
     vec3 direction = normalize(rd);
     float coarse = triNoise(direction * 2.15, direction);
     vec2 cloudUv = vec2(
@@ -165,16 +179,44 @@ const fragmentShader = /* glsl */ `
     float normalSeed = step(0.9872, seed);
     float brightSeed = step(0.9959, seed);
     float body = (1.0 - smoothstep(0.035, 0.17, radius)) * normalSeed;
-    float halo = (1.0 - smoothstep(0.08, 0.34, radius)) * brightSeed;
+    float edge = smoothstep(0.24, 1.06, length(screenOffset));
+    float halo = 1.0 - smoothstep(0.035, 0.33, radius);
     float spikeX = (1.0 - smoothstep(0.012, 0.045, abs(starDelta.y)))
       * (1.0 - smoothstep(0.05, 0.38, abs(starDelta.x)));
     float spikeY = (1.0 - smoothstep(0.012, 0.045, abs(starDelta.x)))
       * (1.0 - smoothstep(0.05, 0.38, abs(starDelta.y)));
     float sparkle = (spikeX + spikeY) * brightSeed;
-    vec3 temperature = mix(vec3(0.52, 0.68, 1.0), vec3(1.0, 0.72, 0.43), hash21(cell + 9.0));
-
-    vec3 lighterTemperature = mix(temperature, vec3(1.0), 0.38);
-    vec3 stars = lighterTemperature * (body * 3.0 + halo * 1.35 + sparkle * 0.8) * 2.128;
+    float hue = hash21(cell + 9.0);
+    vec3 temperature = mix(vec3(0.32, 0.67, 1.0), vec3(0.83, 0.38, 1.0), smoothstep(0.0, 0.53, hue));
+    temperature = mix(temperature, vec3(1.0, 0.60, 0.26), smoothstep(0.53, 1.0, hue));
+    vec3 coreColor = mix(vec3(1.0), temperature, 0.22 + edge * 0.20);
+    coreColor = mix(coreColor, temperature * vec3(0.51, 1.0, 0.85), edge * 0.76);
+    vec3 stars = coreColor * body * 5.8 + temperature * (sparkle * 0.68 + halo * normalSeed * 0.52);
+    if (edge > 0.001) {
+      // Project the radial lens axis onto the sky map. Each displaced channel
+      // can cross a cell boundary and still find the same star as the core.
+      vec2 radial = normalize(screenOffset * vec2(uResolution.x / uResolution.y, 1.0));
+      vec3 axis = uCameraRight * radial.x + uCameraUp * radial.y;
+      vec2 gridGradient = vec2(
+        114.59156 * (direction.x * axis.z - direction.z * axis.x)
+          / max(dot(direction.xz, direction.xz), 0.025),
+        160.0 * (axis.y - direction.y * dot(direction, axis))
+      );
+      vec2 split = gridGradient * (max(0.0046, 5.4 / uResolution.y) * edge);
+      float fringeWidth = clamp(215.0 / uResolution.y, 0.18, 0.34);
+      for (int channel = 0; channel < 2; channel++) {
+        vec2 shiftedGrid = grid + (channel == 0 ? split : -split);
+        vec2 shiftedCell = floor(shiftedGrid);
+        float shiftedSeed = hash21(shiftedCell);
+        if (shiftedSeed > 0.9905) {
+          vec2 jitter = vec2(hash21(shiftedCell + 4.21), hash21(shiftedCell + 19.7)) - 0.5;
+          float distanceToPin = length(fract(shiftedGrid) - 0.5 - jitter * 0.72);
+          float fringe = 1.0 - smoothstep(0.015, fringeWidth, distanceToPin);
+          vec3 tint = channel == 0 ? vec3(1.0, 0.16, 0.07) : vec3(0.10, 0.49, 1.0);
+          stars += tint * fringe * edge * mix(0.65, 1.45, step(0.9959, shiftedSeed));
+        }
+      }
+    }
     return vec3(0.00072, 0.00058, 0.00105)
       + nebula
       + stars;
@@ -522,13 +564,7 @@ const fragmentShader = /* glsl */ `
     return emission * extent;
   }
 
-  vec3 diskPalette(float heat) {
-    vec3 deepRed = vec3(0.34, 0.003, 0.0004);
-    vec3 ember = vec3(1.0, 0.045, 0.0015);
-    vec3 hotOrange = vec3(1.48, 0.28, 0.018);
-    vec3 color = mix(deepRed, ember, smoothstep(0.0, 0.62, heat));
-    return mix(color, hotOrange, smoothstep(0.64, 1.0, heat));
-  }
+  ${accretionShader}
 
   vec3 rotateY(vec3 point, float angle) {
     float sine = sin(angle);
@@ -821,7 +857,7 @@ const fragmentShader = /* glsl */ `
     float horizon = exp(-abs(ray.y) * 18.0);
     vec3 sky = alternateSky(ray) * mix(0.78, 0.09, night);
     sky += mix(vec3(0.085, 0.009, 0.035), vec3(0.025, 0.012, 0.045), night) * horizon;
-    sky += outerMicroStarfield(ray) * night * 0.35;
+    sky += outerMicroStarfield(ray, vec2(0.0)) * night * 0.35;
     return sky;
   }
 
@@ -1380,11 +1416,8 @@ const fragmentShader = /* glsl */ `
 
     vec3 pos = ro;
     vec3 radiance = vec3(0.0);
-    float transmittance = 1.0;
     float closest = 1000.0;
-    float photonClosestSquared = dot(pos, pos);
     float swallowed = 0.0;
-    float breath = mix(0.5, 0.5 + 0.5 * sin(uCosmicBeat * 1.5707963268), uMotion);
 
     for (int i = 0; i < STEPS; i++) {
       float r = length(pos);
@@ -1407,102 +1440,20 @@ const fragmentShader = /* glsl */ `
       float dt = clamp(r * stepRatio, 0.025, stepCap);
       vec3 transverse = pos - rd * dot(pos, rd);
       rd = normalize(rd - transverse * (1.28 / (r * r * r + 0.045)) * dt);
-      vec3 nextPos = pos + rd * dt;
-      float closestSegmentDistance = clamp(-dot(pos, rd), 0.0, dt);
-      vec3 closestSegmentPoint = pos + rd * closestSegmentDistance;
-      photonClosestSquared = min(
-        photonClosestSquared,
-        dot(closestSegmentPoint, closestSegmentPoint)
-      );
-
-      // A lightweight photon atmosphere follows the same bent ray as the
-      // disk. Sampling the segment's exact nearest point prevents the shell
-      // from fluttering as camera distance changes.
-      vec3 photonSample = closestSegmentPoint;
-      float photonSampleRadius = length(photonSample);
-      if (photonSampleRadius > 0.73 && photonSampleRadius < 1.36) {
-        vec3 photonNormal = photonSample / photonSampleRadius;
-        float photonShell = exp(-pow(
-          (photonSampleRadius - 0.99) / 0.16,
-          2.0
-        ));
-        float photonEquator = exp(-abs(photonNormal.y) * 2.6);
-        float photonLimb = 1.0 - abs(dot(photonNormal, -rd));
-        float photonVolume = photonShell
-          * (0.42 + photonEquator * 0.58);
-        float photonAlpha = (1.0 - exp(-photonVolume * dt * 1.45))
-          * transmittance;
-        vec3 photonColor = mix(
-          vec3(0.46, 0.006, 0.0004),
-          vec3(1.28, 0.19, 0.006),
-          0.3 + photonEquator * 0.52
-        );
-        radiance += photonColor * photonAlpha * (0.2 + photonLimb * 0.46);
-        transmittance *= 1.0 - photonAlpha * 0.08;
-      }
-
-      float planeDelta = nextPos.y - pos.y;
-      bool trueCrossing = pos.y * nextPos.y <= 0.0 && abs(planeDelta) > 0.00001;
-      float safeDelta = abs(planeDelta) > 0.00001
-        ? planeDelta
-        : (planeDelta >= 0.0 ? 0.00001 : -0.00001);
-      float planeT = trueCrossing ? clamp(-pos.y / safeDelta, 0.0, 1.0) : 0.5;
-      vec3 hit = mix(pos, nextPos, planeT);
-      float crossing = trueCrossing ? 1.0 : 0.0;
-      float midpointY = abs((pos.y + nextPos.y) * 0.5);
-      float grazing = (1.0 - crossing)
-        * (1.0 - smoothstep(0.004, 0.022, midpointY))
-        * (1.0 - smoothstep(0.004, 0.028, abs(planeDelta)));
-      float coverage = crossing + grazing * (0.16 + min(dt, 0.2) * 0.3);
-      float radial = length(hit.xz);
-      float annulus = smoothstep(1.1, 1.26, radial) * (1.0 - smoothstep(4.7, 5.25, radial));
-      float density = coverage * annulus;
-
-      if (density > 0.001) {
-        float heat = clamp((5.25 - radial) / 4.15, 0.0, 1.0);
-        float angle = atan(hit.z, hit.x);
-        float logRadius = log(max(radial, 0.2));
-        vec2 wrappedAngle = vec2(cos(angle), sin(angle)) * 2.35;
-        float turbulence = flow2(
-          wrappedAngle +
-          vec2(logRadius * 1.55, -logRadius * 1.9) +
-          vec2(-uCosmicBeat * 0.048, uCosmicBeat * 0.036)
-        );
-        float broadPhase = angle * 4.0 - logRadius * 10.5 - uCosmicBeat * 0.36;
-        float finePhase = angle * 9.0 - logRadius * 21.0 - uCosmicBeat * 0.72;
-        float broadBands = 0.5 + 0.5 * sin(broadPhase + turbulence * 3.8);
-        float fineBands = 0.5 + 0.5 * sin(finePhase + turbulence * 2.2);
-        float filaments = 0.36 + broadBands * 0.72 + fineBands * 0.26;
-        vec3 tangent = normalize(vec3(-hit.z, 0.0, hit.x));
-        float doppler = dot(tangent, -rd) * 0.5 + 0.5;
-        vec3 diskColor = diskPalette(heat);
-        diskColor *= mix(0.34, 1.72, pow(doppler, 1.35));
-        diskColor *= (0.93 + breath * 0.07) * filaments;
-        float alpha = (1.0 - exp(-density * (1.1 + filaments * 1.75))) * transmittance;
-        radiance += diskColor * alpha * (0.74 + heat * 1.12);
-        transmittance *= 1.0 - alpha * 0.84;
-      }
-      pos = nextPos;
+      pos += rd * dt;
     }
 
     if (swallowed < 0.5) {
       float skyGuard = mix(0.78, 1.0, smoothstep(1.05, 2.4, closest));
-      vec3 distantSky = starfield(rd);
-      distantSky += outerMicroStarfield(viewRay) * mix(
+      vec3 distantSky = starfield(rd, vUv * 2.0 - 1.0);
+      distantSky += outerMicroStarfield(viewRay, vUv * 2.0 - 1.0) * mix(
         0.78,
         1.0,
         smoothstep(1.4, 4.0, closest)
       );
-      distantSky += crystallineComet(rd, uMusicBeat);
-      radiance += distantSky * transmittance * skyGuard;
+      distantSky += crystallineComet(rd, uCometBeat);
+      radiance += distantSky * skyGuard;
     }
-
-    float photonClosest = sqrt(max(photonClosestSquared, 0.0));
-    float photonRing = exp(-pow((photonClosest - 0.96) / 0.021, 2.0));
-    float softHalo = exp(-pow((photonClosest - 1.0) / 0.2185, 2.0));
-    radiance += vec3(1.34, 0.16, 0.008) * photonRing * 0.64;
-    radiance += vec3(0.72, 0.025, 0.001) * softHalo * 0.028
-      * (0.94 + breath * 0.06);
 
     radiance += quasarJets(ro, viewRay, uCosmicBeat);
     float centerT = max(dot(-ro, viewRay), 0.0);
@@ -1512,6 +1463,8 @@ const fragmentShader = /* glsl */ `
     radiance += vec3(0.92, 0.98, 1.35) * whitePoint * 3.0;
     radiance += vec3(0.14, 0.48, 1.1) * pointGlow * 0.18;
     radiance += energyNodes(ro, viewRay, uCosmicBeat);
+    vec4 disk = accretionDisk(ro, viewRay);
+    radiance = radiance * (1.0 - disk.a) + disk.rgb;
 
     float vignette = 1.0 - smoothstep(0.52, 1.4, length(p * vec2(0.62, 0.78))) * 0.46;
     if (uMacroZoom > 0.0 && uRealityMix < 0.001) {
@@ -1705,700 +1658,8 @@ const quaOrbFragmentShader = /* glsl */ `
   }
 `;
 
-const MUSIC_BPM = 135;
-const MUSIC_LAYERS = { hats: 1, shaker: 2, pad: 4, pulse: 8, dub: 16, clap: 32 };
-const MUSIC_LAYER_BITS = [1, 2, 4, 8, 16, 32];
-const BASE_TRACKS = [
-  { id: 'deep', label: 'Deep', description: 'Submerged chords and a deep rolling bass' },
-  { id: 'glass', label: 'Glass', description: 'Crystalline echoes and a syncopated bass' },
-  { id: 'velvet', label: 'Velvet', description: 'Warm suspended chords and a spacious pulse' },
-] as const;
-type BaseTrack = typeof BASE_TRACKS[number]['id'];
+const ANIMATION_BPM = 135;
 
-type DubTechnoEngine = {
-  start: () => Promise<boolean>;
-  setMuted: (muted: boolean) => void;
-  setMovement: (mask: number) => void;
-  setTrack: (track: BaseTrack) => void;
-  getBeat: () => number | null;
-  dispose: () => void;
-};
-
-type WebKitAudioWindow = typeof window & {
-  webkitAudioContext?: typeof AudioContext;
-};
-
-type IdleWindow = typeof window & {
-  requestIdleCallback?: (
-    callback: () => void,
-    options?: { timeout: number },
-  ) => number;
-  cancelIdleCallback?: (handle: number) => void;
-};
-
-function createDubTechnoEngine(): DubTechnoEngine | null {
-  if (new URLSearchParams(window.location.search).get('silent') === '1') return null;
-  const AudioContextClass = window.AudioContext
-    ?? (window as WebKitAudioWindow).webkitAudioContext;
-  if (!AudioContextClass) return null;
-
-  let context: AudioContext;
-  try {
-    context = new AudioContextClass({ latencyHint: 'playback' });
-  } catch {
-    try {
-      context = new AudioContextClass();
-    } catch {
-      return null;
-    }
-  }
-
-  const bpm = MUSIC_BPM;
-  const secondsPerBeat = 60 / bpm;
-  const secondsPerStep = secondsPerBeat / 2;
-  const master = context.createGain();
-  const compressor = context.createDynamicsCompressor();
-  const lowHighpass = context.createBiquadFilter();
-  const lowLowpass = context.createBiquadFilter();
-  const upperHighpass = context.createBiquadFilter();
-  const midScoop = context.createBiquadFilter();
-  const echo = context.createDelay(1.2);
-  const echoHighpass = context.createBiquadFilter();
-  const echoLowpass = context.createBiquadFilter();
-  const echoFeedback = context.createGain();
-  const reverb = context.createConvolver();
-  const reverbGain = context.createGain();
-  const noiseBuffer = context.createBuffer(
-    1,
-    Math.round(context.sampleRate * 1.6),
-    context.sampleRate,
-  );
-
-  master.gain.value = 0.0001;
-  compressor.threshold.value = -22;
-  compressor.knee.value = 18;
-  compressor.ratio.value = 3.2;
-  compressor.attack.value = 0.015;
-  compressor.release.value = 0.32;
-  lowHighpass.type = 'highpass';
-  lowHighpass.frequency.value = 50;
-  lowHighpass.Q.value = Math.SQRT1_2;
-  lowLowpass.type = 'lowpass';
-  lowLowpass.frequency.value = 200;
-  lowLowpass.Q.value = Math.SQRT1_2;
-  lowHighpass.connect(lowLowpass);
-  lowLowpass.connect(master);
-  upperHighpass.type = 'highpass';
-  upperHighpass.frequency.value = 856;
-  upperHighpass.Q.value = Math.SQRT1_2;
-  upperHighpass.connect(master);
-  midScoop.type = 'peaking';
-  midScoop.frequency.value = Math.sqrt(200 * 850);
-  midScoop.Q.value = 0.65;
-  midScoop.gain.value = -14;
-  master.connect(midScoop);
-  midScoop.connect(compressor);
-  compressor.connect(context.destination);
-
-  echo.delayTime.value = secondsPerBeat * 0.75;
-  echoHighpass.type = 'highpass';
-  echoHighpass.frequency.value = 856;
-  echoLowpass.type = 'lowpass';
-  echoLowpass.frequency.value = 4200;
-  echoLowpass.Q.value = 0.8;
-  echoFeedback.gain.value = 0.53;
-  echo.connect(echoHighpass);
-  echoHighpass.connect(echoLowpass);
-  echoLowpass.connect(echoFeedback);
-  echoFeedback.connect(echo);
-  echoLowpass.connect(upperHighpass);
-
-  const impulseLength = Math.round(context.sampleRate * 2.2);
-  const impulse = context.createBuffer(2, impulseLength, context.sampleRate);
-  for (let channel = 0; channel < impulse.numberOfChannels; channel += 1) {
-    const samples = impulse.getChannelData(channel);
-    for (let index = 0; index < impulseLength; index += 1) {
-      const progress = index / impulseLength;
-      const diffusion = Math.sin(index * (channel === 0 ? 0.071 : 0.083)) * 0.13;
-      samples[index] = (Math.random() * 2 - 1 + diffusion)
-        * Math.pow(1 - progress, 2.75)
-        * 0.62;
-    }
-  }
-  reverb.buffer = impulse;
-  reverbGain.gain.value = 0.34;
-  reverb.connect(reverbGain);
-  reverbGain.connect(upperHighpass);
-
-  const noiseSamples = noiseBuffer.getChannelData(0);
-  let smoothedNoise = 0;
-  for (let index = 0; index < noiseSamples.length; index += 1) {
-    smoothedNoise = smoothedNoise * 0.82 + (Math.random() * 2 - 1) * 0.18;
-    noiseSamples[index] = smoothedNoise;
-  }
-
-  let scheduler: number | null = null;
-  let muteTimer: number | null = null;
-  let noiseBed: AudioBufferSourceNode | null = null;
-  let nextStepTime = 0;
-  let stepIndex = 0;
-  let originTime = 0;
-  let running = false;
-  let muted = false;
-  let wantsPlayback = false;
-  let movementMask = 0;
-  let pendingTriggers = 0;
-  const releaseUntil = new Float64Array(MUSIC_LAYER_BITS.length);
-  let requestedTrack: BaseTrack = 'deep';
-  let currentTrack: BaseTrack = 'deep';
-  let playbackRequest = 0;
-  let nextPadStep = 0;
-
-  const connectSend = (
-    source: AudioNode,
-    destination: AudioNode,
-    level: number,
-  ) => {
-    if (level <= 0) return;
-    const send = context.createGain();
-    send.gain.value = level;
-    source.connect(send);
-    send.connect(destination);
-  };
-
-  const routeVoice = (
-    source: AudioNode,
-    dryLevel: number,
-    echoLevel: number,
-    reverbLevel: number,
-    lowRegister = false,
-  ) => {
-    connectSend(source, lowRegister ? lowHighpass : upperHighpass, dryLevel);
-    connectSend(source, echo, echoLevel);
-    connectSend(source, reverb, reverbLevel);
-  };
-
-  const scheduleKick = (time: number, accent: number) => {
-    const oscillator = context.createOscillator();
-    const envelope = context.createGain();
-    oscillator.type = 'sine';
-    oscillator.frequency.setValueAtTime(130, time);
-    oscillator.frequency.exponentialRampToValueAtTime(55, time + 0.18);
-    envelope.gain.setValueAtTime(0.0001, time);
-    envelope.gain.exponentialRampToValueAtTime(0.34 * accent, time + 0.008);
-    envelope.gain.exponentialRampToValueAtTime(0.0001, time + 0.3);
-    oscillator.connect(envelope);
-    routeVoice(envelope, 0.9, 0, 0, true);
-    oscillator.start(time);
-    oscillator.stop(time + 0.34);
-  };
-
-  const scheduleHat = (time: number, accent: number) => {
-    const source = context.createBufferSource();
-    const highpass = context.createBiquadFilter();
-    const envelope = context.createGain();
-    source.buffer = noiseBuffer;
-    highpass.type = 'highpass';
-    highpass.frequency.value = 5200;
-    highpass.Q.value = 0.7;
-    envelope.gain.setValueAtTime(0.0001, time);
-    envelope.gain.exponentialRampToValueAtTime(0.18 * accent, time + 0.004);
-    envelope.gain.exponentialRampToValueAtTime(0.0001, time + 0.085);
-    source.connect(highpass);
-    highpass.connect(envelope);
-    routeVoice(envelope, 0.7, 0.09, 0.12);
-    source.start(time, (stepIndex * 0.173) % 1.35);
-    source.stop(time + 0.1);
-  };
-
-  const scheduleCrash = (time: number) => {
-    const source = context.createBufferSource();
-    const filter = context.createBiquadFilter();
-    const envelope = context.createGain();
-    source.buffer = noiseBuffer;
-    source.loop = true;
-    filter.type = 'highpass';
-    filter.frequency.setValueAtTime(2600, time);
-    filter.frequency.exponentialRampToValueAtTime(6200, time + 1.5);
-    filter.Q.value = 0.65;
-    envelope.gain.setValueAtTime(0.0001, time);
-    envelope.gain.exponentialRampToValueAtTime(0.7, time + 0.004);
-    envelope.gain.exponentialRampToValueAtTime(0.0001, time + 1.7);
-    source.connect(filter);
-    filter.connect(envelope);
-    routeVoice(envelope, 0.75, 0.12, 0.45);
-    source.start(time);
-    source.stop(time + 1.75);
-    // Inharmonic metal over the noise wash gives the opening crash its shimmer.
-    [3169, 4523, 6173].forEach((frequency) => {
-      const metal = context.createOscillator();
-      const level = context.createGain();
-      metal.type = 'triangle';
-      metal.frequency.value = frequency;
-      level.gain.value = 0.025;
-      metal.connect(level);
-      level.connect(envelope);
-      metal.start(time);
-      metal.stop(time + 1.75);
-    });
-  };
-
-  const scheduleShaker = (time: number, accent: number) => {
-    const source = context.createBufferSource();
-    const filter = context.createBiquadFilter();
-    const envelope = context.createGain();
-    source.buffer = noiseBuffer;
-    filter.type = 'bandpass';
-    filter.frequency.value = 7200;
-    filter.Q.value = 1.15;
-    envelope.gain.setValueAtTime(0.0001, time);
-    envelope.gain.exponentialRampToValueAtTime(0.21 * accent, time + 0.018);
-    envelope.gain.exponentialRampToValueAtTime(0.0001, time + 0.105);
-    source.connect(filter);
-    filter.connect(envelope);
-    routeVoice(envelope, 0.7, 0.05, 0.08);
-    source.start(time, (stepIndex * 0.219) % 1.3);
-    source.stop(time + 0.12);
-  };
-
-  const scheduleBass = (time: number, variation: number) => {
-    const fundamental = context.createOscillator();
-    const harmonic = context.createOscillator();
-    const envelope = context.createGain();
-    const root = currentTrack === 'glass' ? (variation === 2 ? 82.41 : 65.41)
-      : currentTrack === 'velvet' ? (variation === 2 ? 69.3 : 58.27)
-      : variation === 2 ? 65.41 : 73.42;
-    fundamental.type = 'sine';
-    harmonic.type = 'sine';
-    fundamental.frequency.value = root;
-    harmonic.frequency.value = root * 2;
-    harmonic.detune.value = -4;
-    envelope.gain.setValueAtTime(0.0001, time);
-    envelope.gain.exponentialRampToValueAtTime(0.12, time + 0.018);
-    envelope.gain.exponentialRampToValueAtTime(0.0001, time + 0.52);
-    fundamental.connect(envelope);
-    harmonic.connect(envelope);
-    routeVoice(envelope, 0.84, 0, 0, true);
-    fundamental.start(time);
-    harmonic.start(time);
-    fundamental.stop(time + 0.58);
-    harmonic.stop(time + 0.58);
-  };
-
-  const scheduleChord = (time: number, variation: number, intensity = 1) => {
-    const filter = context.createBiquadFilter();
-    const envelope = context.createGain();
-    const frequencies = currentTrack === 'glass'
-      ? [1046.5, 1318.51, 1567.98, 1760]
-      : currentTrack === 'velvet' ? [932.33, 1108.73, 1396.91, 1661.22]
-      : variation === 1
-      ? [880, 1174.66, 1318.51, 1396.91]
-      : [880, 1046.5, 1174.66, 1318.51];
-    const detunes = [-7, 3, -3, 6];
-
-    filter.type = 'lowpass';
-    filter.Q.value = 0.8;
-    filter.frequency.setValueAtTime(1700, time);
-    filter.frequency.exponentialRampToValueAtTime(
-      variation === 2 ? 3400 : 4200,
-      time + 0.055,
-    );
-    filter.frequency.exponentialRampToValueAtTime(1500, time + 0.64);
-    envelope.gain.setValueAtTime(0.0001, time);
-    envelope.gain.exponentialRampToValueAtTime(0.075 * intensity, time + 0.014);
-    envelope.gain.exponentialRampToValueAtTime(0.0001, time + 0.72);
-    filter.connect(envelope);
-    routeVoice(envelope, 0.34, 0.62, 0.46);
-
-    frequencies.forEach((frequency, index) => {
-      const oscillator = context.createOscillator();
-      oscillator.type = index % 2 === 0 ? 'triangle' : 'sine';
-      oscillator.frequency.value = frequency;
-      oscillator.detune.value = detunes[index];
-      oscillator.connect(filter);
-      oscillator.start(time);
-      oscillator.stop(time + 0.82);
-    });
-  };
-
-  const scheduleAir = (time: number) => {
-    const envelope = context.createGain();
-    const frequencies = currentTrack === 'velvet' ? [932.33, 1396.91, 1864.66]
-      : currentTrack === 'glass' ? [1046.5, 1567.98, 2093] : [880, 1318.51, 1760];
-    const duration = secondsPerBeat * 4;
-    envelope.gain.setValueAtTime(0.0001, time);
-    envelope.gain.exponentialRampToValueAtTime(0.033, time + 0.19);
-    envelope.gain.exponentialRampToValueAtTime(0.0001, time + duration);
-    routeVoice(envelope, 0.6, 0.42, 0.6);
-    frequencies.forEach((frequency, index) => {
-      const oscillator = context.createOscillator();
-      oscillator.type = 'sine';
-      oscillator.frequency.value = frequency;
-      oscillator.detune.value = index * 3 - 3;
-      oscillator.connect(envelope);
-      oscillator.start(time);
-      oscillator.stop(time + duration + 0.05);
-    });
-  };
-
-  const scheduleClap = (time: number) => {
-    const source = context.createBufferSource();
-    const filter = context.createBiquadFilter();
-    const envelope = context.createGain();
-    source.buffer = noiseBuffer;
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(2600, time);
-    filter.frequency.exponentialRampToValueAtTime(1450, time + 0.22);
-    filter.Q.value = 0.65;
-    // Three tightly spaced handclap flams followed by a snare-like noise tail.
-    envelope.gain.setValueAtTime(0.0001, time);
-    envelope.gain.exponentialRampToValueAtTime(0.65, time + 0.002);
-    envelope.gain.exponentialRampToValueAtTime(0.06, time + 0.010);
-    envelope.gain.exponentialRampToValueAtTime(0.82, time + 0.013);
-    envelope.gain.exponentialRampToValueAtTime(0.08, time + 0.021);
-    envelope.gain.exponentialRampToValueAtTime(0.95, time + 0.025);
-    envelope.gain.exponentialRampToValueAtTime(0.0001, time + 0.24);
-    source.connect(filter);
-    filter.connect(envelope);
-    routeVoice(envelope, 0.8, 0.035, 0.24);
-    source.start(time, (stepIndex * 0.173) % 1.2);
-    source.stop(time + 0.26);
-
-    const body = context.createOscillator();
-    const bodyEnvelope = context.createGain();
-    body.type = 'sine';
-    body.frequency.setValueAtTime(180, time);
-    body.frequency.exponentialRampToValueAtTime(105, time + 0.065);
-    bodyEnvelope.gain.setValueAtTime(0.0001, time);
-    bodyEnvelope.gain.exponentialRampToValueAtTime(0.10, time + 0.004);
-    bodyEnvelope.gain.exponentialRampToValueAtTime(0.0001, time + 0.09);
-    body.connect(bodyEnvelope);
-    routeVoice(bodyEnvelope, 0.8, 0, 0, true);
-    body.start(time);
-    body.stop(time + 0.11);
-  };
-
-  const scheduleStep = (index: number, time: number) => {
-    const patternStep = index % 16;
-    if (index % 8 === 0 && currentTrack !== requestedTrack) {
-      currentTrack = requestedTrack;
-      echoFeedback.gain.setTargetAtTime(currentTrack === 'glass' ? 0.58 : currentTrack === 'velvet' ? 0.46 : 0.53, time, 0.15);
-      echoLowpass.frequency.setTargetAtTime(currentTrack === 'glass' ? 5400 : currentTrack === 'velvet' ? 3000 : 4200, time, 0.15);
-    }
-    if (patternStep % 2 === 0) {
-      scheduleKick(time, (patternStep % 8 === 0 ? 1 : 0.76) * (currentTrack === 'velvet' ? 0.83 : 1));
-    }
-    const bassPattern = currentTrack === 'glass' ? [0, 3, 8, 11, 14]
-      : currentTrack === 'velvet' ? [0, 7, 12] : [0, 6, 8, 12];
-    if (bassPattern.includes(patternStep)) {
-      scheduleBass(time, Math.floor(index / 16) % 4);
-    }
-    // A sparse bed leaves space for the visitor's movements to play the track.
-    if (index % 32 === 15) scheduleChord(time, Math.floor(index / 32) % 3, 0.32);
-    const triggers = pendingTriggers;
-    pendingTriggers = 0;
-    let loopingMask = wantsPlayback ? movementMask : 0;
-    MUSIC_LAYER_BITS.forEach((layer, layerIndex) => {
-      if (time < releaseUntil[layerIndex]) loopingMask |= layer;
-    });
-    const plays = (layer: number, subdivision: boolean) =>
-      Boolean((triggers & layer) || ((loopingMask & layer) && subdivision));
-    if (plays(MUSIC_LAYERS.hats, index % 2 === 1)) scheduleHat(time, index % 4 === 3 ? 1.4 : 1);
-    if (plays(MUSIC_LAYERS.shaker, true)) {
-      scheduleShaker(time, 1);
-      scheduleShaker(time + secondsPerStep * 0.52, 0.6);
-    }
-    if (plays(MUSIC_LAYERS.pad, index >= nextPadStep) && index >= nextPadStep) {
-      scheduleAir(time);
-      nextPadStep = index + 8;
-    }
-    if (plays(MUSIC_LAYERS.pulse, index % 4 === 2)) scheduleKick(time, 0.38);
-    if (plays(MUSIC_LAYERS.dub, index % 4 === 3)) scheduleChord(time, Math.floor(index / 8) % 3);
-    // Eighth-note steps 2 and 6 are beats 2 and 4. Never fire off-grid on press.
-    if ((loopingMask & MUSIC_LAYERS.clap) && index % 4 === 2) scheduleClap(time);
-  };
-
-  const scheduleAhead = () => {
-    const horizon = context.currentTime + 0.1;
-    if (nextStepTime < context.currentTime + 0.005) {
-      const skippedSteps = Math.ceil(
-        (context.currentTime + 0.005 - nextStepTime) / secondsPerStep,
-      );
-      stepIndex += skippedSteps;
-      nextStepTime += skippedSteps * secondsPerStep;
-    }
-    while (nextStepTime < horizon) {
-      scheduleStep(stepIndex, nextStepTime);
-      stepIndex += 1;
-      nextStepTime += secondsPerStep;
-    }
-  };
-
-  const startNoiseBed = () => {
-    if (noiseBed) return;
-    const source = context.createBufferSource();
-    const bandpass = context.createBiquadFilter();
-    const envelope = context.createGain();
-    source.buffer = noiseBuffer;
-    source.loop = true;
-    bandpass.type = 'bandpass';
-    bandpass.frequency.value = 1700;
-    bandpass.Q.value = 0.45;
-    envelope.gain.value = 0.012;
-    source.connect(bandpass);
-    bandpass.connect(envelope);
-    routeVoice(envelope, 0.32, 0.12, 0.18);
-    source.start();
-    noiseBed = source;
-  };
-
-  const startScheduler = () => {
-    scheduleAhead();
-    if (scheduler === null) {
-      scheduler = window.setInterval(scheduleAhead, 45);
-    }
-  };
-
-  const stopScheduler = () => {
-    if (scheduler !== null) window.clearInterval(scheduler);
-    scheduler = null;
-  };
-
-  return {
-    start: async () => {
-      if (context.state === 'closed') return false;
-      if (running && !muted && context.state === 'running') return true;
-      const request = ++playbackRequest;
-      wantsPlayback = true;
-      try {
-        await context.resume();
-      } catch {
-        if (request === playbackRequest) {
-          wantsPlayback = false;
-          pendingTriggers = 0;
-        }
-        return false;
-      }
-      if (context.state !== 'running' || request !== playbackRequest) return false;
-
-      if (muteTimer !== null) window.clearTimeout(muteTimer);
-      muteTimer = null;
-
-      const firstStart = !running;
-      if (firstStart) {
-        running = true;
-        originTime = context.currentTime + 0.055;
-        nextStepTime = originTime;
-        stepIndex = 0;
-        startNoiseBed();
-        scheduleCrash(originTime);
-      }
-      pendingTriggers |= movementMask;
-      startScheduler();
-
-      muted = false;
-      master.gain.cancelScheduledValues(context.currentTime);
-      master.gain.setValueAtTime(
-        Math.max(master.gain.value, 0.0001),
-        context.currentTime,
-      );
-      master.gain.exponentialRampToValueAtTime(0.22, context.currentTime + (firstStart ? 0.045 : 0.3));
-      return true;
-    },
-    setMuted: (nextMuted: boolean) => {
-      if (context.state === 'closed') return;
-      muted = nextMuted;
-      wantsPlayback = !muted;
-      if (muted) playbackRequest += 1;
-      const now = context.currentTime;
-      if (muteTimer !== null) window.clearTimeout(muteTimer);
-      muteTimer = null;
-      master.gain.cancelScheduledValues(now);
-      master.gain.setValueAtTime(Math.max(master.gain.value, 0.0001), now);
-      master.gain.exponentialRampToValueAtTime(
-        muted ? 0.0001 : 0.22,
-        now + (muted ? 0.22 : 0.5),
-      );
-      if (muted) {
-        pendingTriggers = 0;
-        releaseUntil.fill(0);
-        muteTimer = window.setTimeout(() => {
-          muteTimer = null;
-          if (!muted || context.state === 'closed') return;
-          stopScheduler();
-          void context.suspend();
-        }, 280);
-      }
-    },
-    setMovement: (mask) => {
-      if (mask === movementMask) return;
-      if (wantsPlayback) {
-        const pressed = mask & ~movementMask;
-        const released = movementMask & ~mask;
-        pendingTriggers |= pressed;
-        MUSIC_LAYER_BITS.forEach((layer, layerIndex) => {
-          if (pressed & layer) releaseUntil[layerIndex] = 0;
-          if (released & layer) releaseUntil[layerIndex] = context.currentTime + 8;
-        });
-      }
-      movementMask = mask;
-    },
-    setTrack: (track) => {
-      requestedTrack = track;
-    },
-    getBeat: () => {
-      if (!running || context.state !== 'running') return null;
-      return Math.max(0, (context.currentTime - originTime) / secondsPerBeat);
-    },
-    dispose: () => {
-      playbackRequest += 1;
-      wantsPlayback = false;
-      stopScheduler();
-      if (muteTimer !== null) window.clearTimeout(muteTimer);
-      muteTimer = null;
-      try {
-        noiseBed?.stop();
-      } catch {
-        // The source may already have been released by the browser.
-      }
-      noiseBed = null;
-      void context.close();
-    },
-  };
-}
-
-type QuaOrbProps = {
-  active: boolean;
-};
-
-function QuaOrb({ active }: QuaOrbProps) {
-  const orbCanvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const canvas = orbCanvasRef.current;
-    if (!canvas) return;
-
-    let renderer: THREE.WebGLRenderer;
-
-    try {
-      renderer = new THREE.WebGLRenderer({
-        canvas,
-        alpha: true,
-        antialias: true,
-        powerPreference: 'low-power',
-        premultipliedAlpha: false,
-      });
-    } catch {
-      return;
-    }
-
-    renderer.setClearColor(0x000000, 0);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
-
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 10);
-    camera.position.z = 3.8;
-    const geometry = new THREE.SphereGeometry(1, 28, 18);
-    const uniforms = { uTime: { value: 0 } };
-    const material = new THREE.ShaderMaterial({
-      vertexShader: quaOrbVertexShader,
-      fragmentShader: quaOrbFragmentShader,
-      uniforms,
-      transparent: true,
-      depthWrite: true,
-      side: THREE.FrontSide,
-      toneMapped: true,
-    });
-    const orb = new THREE.Mesh(geometry, material);
-    orb.rotation.x = -0.07;
-    scene.add(orb);
-
-    let animationFrame = 0;
-    let lastTimestamp = performance.now();
-    let elapsedTime = 0;
-    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-    let reducedMotion = motionQuery.matches;
-
-    const renderFrame = () => {
-      uniforms.uTime.value = elapsedTime;
-      renderer.render(scene, camera);
-    };
-
-    const resize = () => {
-      const bounds = canvas.getBoundingClientRect();
-      const width = Math.max(1, Math.round(bounds.width));
-      const height = Math.max(1, Math.round(bounds.height));
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-      renderer.setSize(width, height, false);
-      camera.aspect = width / height;
-      camera.updateProjectionMatrix();
-      renderFrame();
-    };
-
-    const animate = (timestamp: number) => {
-      const delta = Math.min((timestamp - lastTimestamp) / 1000, 0.05);
-      lastTimestamp = timestamp;
-      elapsedTime += delta;
-      orb.rotation.y += delta * (Math.PI * 2 / 36);
-      renderFrame();
-      animationFrame = window.requestAnimationFrame(animate);
-    };
-
-    const startAnimation = () => {
-      window.cancelAnimationFrame(animationFrame);
-      lastTimestamp = performance.now();
-
-      if (reducedMotion || document.hidden) {
-        renderFrame();
-        return;
-      }
-
-      animationFrame = window.requestAnimationFrame(animate);
-    };
-
-    const onMotionPreferenceChange = (event: MediaQueryListEvent) => {
-      reducedMotion = event.matches;
-      startAnimation();
-    };
-
-    const resizeObserver = new ResizeObserver(resize);
-    resizeObserver.observe(canvas);
-    motionQuery.addEventListener('change', onMotionPreferenceChange);
-    document.addEventListener('visibilitychange', startAnimation);
-    resize();
-    startAnimation();
-
-    return () => {
-      window.cancelAnimationFrame(animationFrame);
-      resizeObserver.disconnect();
-      motionQuery.removeEventListener('change', onMotionPreferenceChange);
-      document.removeEventListener('visibilitychange', startAnimation);
-      scene.remove(orb);
-      geometry.dispose();
-      material.dispose();
-      renderer.dispose();
-      renderer.forceContextLoss();
-    };
-  }, []);
-
-  return (
-    <div
-      className={`qua-orb ${active ? 'qua-orb--active' : ''}`}
-      role="img"
-      aria-label="QUA art project"
-    >
-      <canvas
-        ref={orbCanvasRef}
-        className="qua-orb__canvas"
-        aria-hidden="true"
-      />
-    </div>
-  );
-}
-
-type ArrivalStage = 'choice' | 'exploring';
 type PortalExitPose = { azimuth: number; elevation: number; boxYaw: number; boxPitch: number };
 
 function readPortalBackPose(): PortalExitPose | null {
@@ -2410,67 +1671,16 @@ function readPortalBackPose(): PortalExitPose | null {
 
 export default function BlackHoleExperience() {
   const [portalBackPose] = useState(readPortalBackPose);
-  const initialArrivalStage: ArrivalStage = portalBackPose ? 'exploring' : 'choice';
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const arrivalPanelRef = useRef<HTMLElement>(null);
-  const arrivalSpacePressRef = useRef<{ id: number; x: number; y: number; dragged: boolean } | null>(null);
-  const arrivalStageRef = useRef<ArrivalStage>(initialArrivalStage);
-  const [arrivalStage, setArrivalStage] = useState<ArrivalStage>(initialArrivalStage);
-  const [exploreHint, setExploreHint] = useState(false);
-  const arrivalOpen = arrivalStage !== 'exploring';
-  const audioEngineRef = useRef<DubTechnoEngine | null>(null);
-  const audioAutoStartAttemptedRef = useRef(Boolean(portalBackPose));
-  const audioWantedRef = useRef(false);
-  const baseTrackRef = useRef<BaseTrack>('deep');
   const guideChoiceRef = useRef<((choice: GuideChoice) => void) | null>(null);
   const guidePanelRef = useRef<HTMLElement>(null);
   const guideTurnRef = useRef(0);
   const guideSteerRef = useRef(0);
   const guideDragRef = useRef<{ id: number; x: number } | null>(null);
-  const musicDockRef = useRef<HTMLDivElement>(null);
-  const [active, setActive] = useState(false);
   const [alternateRealityActive, setAlternateRealityActive] = useState(Boolean(portalBackPose));
   const [supported, setSupported] = useState(true);
-  const [soundOn, setSoundOn] = useState(false);
-  const [baseTrack, setBaseTrack] = useState<BaseTrack>('deep');
   const [ascensionActive, setAscensionActive] = useState(false);
   const [guideStage, setGuideStage] = useState<GuideStage>('hidden');
-  const [musicMenuOpen, setMusicMenuOpen] = useState(false);
-
-  const explore = () => {
-    arrivalStageRef.current = 'exploring';
-    setArrivalStage('exploring');
-    setExploreHint(true);
-  };
-
-  useEffect(() => {
-    if (!exploreHint) return;
-    const timer = window.setTimeout(() => setExploreHint(false), 14000);
-    return () => window.clearTimeout(timer);
-  }, [exploreHint]);
-
-  useEffect(() => {
-    if (arrivalStage === 'exploring') {
-      canvasRef.current?.focus({ preventScroll: true });
-      return;
-    }
-    const panel = arrivalPanelRef.current;
-    const choices = panel?.querySelectorAll<HTMLElement>('a[href], button:not([disabled])');
-    choices?.[0]?.focus({ preventScroll: true });
-    const onArrivalKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab' || !choices?.length) return;
-      const first = choices[0], last = choices[choices.length - 1];
-      if (!panel?.contains(document.activeElement) || (event.shiftKey && document.activeElement === first)) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    window.addEventListener('keydown', onArrivalKey, true);
-    return () => window.removeEventListener('keydown', onArrivalKey, true);
-  }, [arrivalStage]);
 
   useEffect(() => {
     if (guideStage === 'hidden') return;
@@ -2485,86 +1695,6 @@ export default function BlackHoleExperience() {
     window.addEventListener('keydown', onGuideKey);
     return () => window.removeEventListener('keydown', onGuideKey);
   }, [guideStage]);
-
-  useEffect(() => {
-    if (!musicMenuOpen) return;
-    const close = (event: PointerEvent) => {
-      if (!musicDockRef.current?.contains(event.target as Node)) setMusicMenuOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMusicMenuOpen(false);
-    };
-    document.addEventListener('pointerdown', close);
-    window.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('pointerdown', close);
-      window.removeEventListener('keydown', escape);
-    };
-  }, [musicMenuOpen]);
-
-  const startAudio = () => {
-    audioAutoStartAttemptedRef.current = true;
-    audioWantedRef.current = true;
-    let engine = audioEngineRef.current;
-    if (!engine) {
-      engine = createDubTechnoEngine();
-      audioEngineRef.current = engine;
-    }
-    if (!engine) return;
-
-    engine.setTrack(baseTrackRef.current);
-    void engine.start().then((started) => {
-      if (started && audioWantedRef.current && audioEngineRef.current === engine) setSoundOn(true);
-    });
-  };
-
-  const toggleAudio = () => {
-    const engine = audioEngineRef.current;
-    if (audioWantedRef.current) {
-      audioWantedRef.current = false;
-      engine?.setMuted(true);
-      setSoundOn(false);
-      return;
-    }
-    startAudio();
-  };
-
-  const unlockAudio = () => {
-    if (!audioAutoStartAttemptedRef.current || audioWantedRef.current) startAudio();
-  };
-
-  const chooseTrack = (track: BaseTrack) => {
-    baseTrackRef.current = track;
-    setBaseTrack(track);
-    audioEngineRef.current?.setTrack(track);
-    if (!audioAutoStartAttemptedRef.current || audioWantedRef.current) startAudio();
-  };
-
-  useEffect(() => {
-    const idleWindow = window as IdleWindow;
-    let disposed = false;
-    let idleHandle: number | null = null;
-    let fallbackTimer: number | null = null;
-    const prepareAudio = () => {
-      if (disposed || audioEngineRef.current) return;
-      audioEngineRef.current = createDubTechnoEngine();
-      audioEngineRef.current?.setTrack(baseTrackRef.current);
-    };
-
-    if (idleWindow.requestIdleCallback) {
-      idleHandle = idleWindow.requestIdleCallback(prepareAudio, { timeout: 1600 });
-    } else {
-      fallbackTimer = window.setTimeout(prepareAudio, 850);
-    }
-
-    return () => {
-      disposed = true;
-      if (idleHandle !== null) idleWindow.cancelIdleCallback?.(idleHandle);
-      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
-      audioEngineRef.current?.dispose();
-      audioEngineRef.current = null;
-    };
-  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -2595,10 +1725,12 @@ export default function BlackHoleExperience() {
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const geometry = new THREE.PlaneGeometry(2, 2);
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const diskNoise = createAccretionNoise();
     const uniforms = {
+      uDiskNoise: { value: diskNoise },
       uResolution: { value: new THREE.Vector2(initialWidth, initialHeight) },
       uCosmicBeat: { value: 0 },
-      uMusicBeat: { value: 0 },
+      uCometBeat: { value: 0 },
       uCometSeed: { value: Math.random() * 997 },
       uAltBeat: { value: 0 },
       uRealityMix: { value: 0 },
@@ -2629,12 +1761,12 @@ export default function BlackHoleExperience() {
     const boxTurn = uniforms.uBoxTurn.value;
     const keys = new Set<string>();
     const initialAzimuth = 0.038;
-    const initialElevation = 0.112;
-    const initialRadius = COSMIC_ENTRY_RADIUS;
+    const initialElevation = 0.084;
+    // Frame the rim and its surrounding stars on a tall phone at first entry.
+    const framing = Math.min(3.45, Math.max(1, 1.66 * initialHeight / initialWidth));
+    const initialRadius = COSMIC_ENTRY_RADIUS * framing;
     const cosmicMinRadius = 1.55;
     const cosmicMaxRadius = COSMIC_DETAIL_RADIUS * MATRIX_SCALE ** MATRIX_ZOOM_END;
-    const idleNearRadius = 3.35;
-    const idleFarRadius = COSMIC_DETAIL_RADIUS;
     const alternateEntryDistance = BOX_REALM_ENTRY.distance;
     const alternateCrossDistance = 1.1;
     const alternateMaxDistance = tidalDistance(TIDAL_ZOOM_END);
@@ -2648,11 +1780,7 @@ export default function BlackHoleExperience() {
     };
     let portalGuidance = createPortalGuidance(alternateEntryDistance, portalRoute);
     const portalTurn = { yaw: 0, pitch: 0 };
-    const idleBpm = MUSIC_BPM;
-    const idleCameraBpm = MUSIC_BPM / 4;
-    const idleFlowSpeed = 1.04;
-    const idleZoomOneWayBeats = 175;
-    const idleZoomOneWaySeconds = idleZoomOneWayBeats * 60 / idleCameraBpm;
+    const idleBpm = ANIMATION_BPM;
     const activeBpm = idleBpm / 1.13;
     let azimuth = initialAzimuth;
     let elevation = initialElevation;
@@ -2664,11 +1792,6 @@ export default function BlackHoleExperience() {
     let targetAlternateDistance = alternateDistance;
     let boxYaw = BOX_REALM_ENTRY.boxYaw;
     let boxPitch = BOX_REALM_ENTRY.boxPitch;
-    let idleBeatPhase = 0;
-    let idleZoomPhase = 0;
-    let idleViewBlend = 0;
-    let wasCosmicIdle = false;
-    let audioBeatOffset: number | null = null;
     let realityMix = 0;
     let realityPhase: 'cosmic' | 'entering' | 'alternate' | 'returning' | 'collapsing' | 'guide' = 'cosmic';
     let ascensionTime = 0;
@@ -2687,52 +1810,35 @@ export default function BlackHoleExperience() {
     const touchPointers = new Map<number, { x: number; y: number }>();
     let visible = !document.hidden;
     let lastFrameTime = performance.now();
-    let lastInteractionTime = performance.now();
+    let lastInteractionTime = -Infinity;
+    let swayTime = 0;
     let lastLookInputTime = -Infinity;
     let nextNavigationTelemetry = 0;
     const navigationKeys = new Set(['a', 'd', 'w', 's', 'q', 'e', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'r']);
 
     const markInteraction = () => { lastInteractionTime = performance.now(); };
-    let gestureMask = 0;
-    let gestureUntil = 0;
-    const playGesture = (mask: number) => {
-      gestureMask = mask;
-      gestureUntil = performance.now() + 520;
-      syncMovement();
-    };
-    const syncMovement = () => {
-      let mask = dragging || performance.now() < gestureUntil ? gestureMask : 0;
-      const left = keys.has('a') || keys.has('arrowleft');
-      const right = keys.has('d') || keys.has('arrowright');
-      const above = keys.has('e') || keys.has('arrowup');
-      const below = keys.has('q') || keys.has('arrowdown');
-      if (left !== right) mask |= left ? MUSIC_LAYERS.hats : MUSIC_LAYERS.shaker;
-      if (above !== below) mask |= above ? MUSIC_LAYERS.pad : MUSIC_LAYERS.pulse;
-      if (keys.has('w') !== keys.has('s')) mask |= keys.has('w') ? MUSIC_LAYERS.dub : MUSIC_LAYERS.clap;
-      if ((realityPhase !== 'cosmic' && realityPhase !== 'alternate') || !visible) mask = 0;
-      audioEngineRef.current?.setMovement(mask);
-    };
-    const playOrbitGesture = (dx: number, dy: number) => {
-      if (Math.abs(dx) + Math.abs(dy) < 1.5) return;
-      // Follow the screen gesture: left/right percussion, upward/downward tones.
-      let mask = 0;
-      if (Math.abs(dx) > Math.abs(dy) * 0.6) mask |= dx < 0 ? MUSIC_LAYERS.hats : MUSIC_LAYERS.shaker;
-      if (Math.abs(dy) > Math.abs(dx) * 0.6) mask |= dy < 0 ? MUSIC_LAYERS.pad : MUSIC_LAYERS.pulse;
-      playGesture(mask);
-    };
-
     const updateBasis = () => {
       const physicalRadius = Math.min(radius, COSMIC_DETAIL_RADIUS);
-      const horizontalRadius = Math.cos(elevation) * physicalRadius;
+      uniforms.uMacroZoom.value = Math.max(0, Math.log(radius / COSMIC_DETAIL_RADIUS) / Math.log(MATRIX_SCALE));
+      const diskView = (1 - THREE.MathUtils.smoothstep(uniforms.uMacroZoom.value, 0, 0.55))
+        * (1 - THREE.MathUtils.smoothstep(realityMix, 0, 0.30));
+      const sway = Math.sin(swayTime * 0.31) * diskView;
+      const lift = Math.sin(swayTime * 0.43) * diskView;
+      const viewElevation = elevation + lift * 0.009;
+      const horizontalRadius = Math.cos(viewElevation) * physicalRadius;
       position.set(
         Math.sin(azimuth) * horizontalRadius,
-        Math.sin(elevation) * physicalRadius,
+        Math.sin(viewElevation) * physicalRadius,
         Math.cos(azimuth) * horizontalRadius,
       );
       forward.copy(position).multiplyScalar(-1).normalize();
       right.set(Math.cos(azimuth), 0, -Math.sin(azimuth)).normalize();
       up.crossVectors(right, forward).normalize();
-      uniforms.uMacroZoom.value = Math.max(0, Math.log(radius / COSMIC_DETAIL_RADIUS) / Math.log(MATRIX_SCALE));
+      const bank = -0.18 * diskView + sway * 0.014;
+      up.multiplyScalar(Math.cos(bank)).addScaledVector(right, -Math.sin(bank));
+      right.crossVectors(forward, up).normalize();
+      position.addScaledVector(right, sway * physicalRadius * 0.0045);
+      position.addScaledVector(up, lift * physicalRadius * 0.003);
     };
 
     const applyAlternateEntryPose = () => {
@@ -2746,22 +1852,10 @@ export default function BlackHoleExperience() {
       updateBasis();
     };
 
-    const onPointerMove = (event: MouseEvent) => {
-      if (arrivalStageRef.current !== 'exploring') return;
-      if (document.pointerLockElement !== canvas) return;
-      if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') return;
-      if (event.movementX !== 0 || event.movementY !== 0) { markInteraction(); lastLookInputTime = performance.now(); }
-      playOrbitGesture(event.movementX, event.movementY);
-      targetAzimuth -= event.movementX * POINTER_LOCK_MOUSE_SENSITIVITY;
-      targetElevation -= event.movementY * POINTER_LOCK_MOUSE_SENSITIVITY;
-    };
-
     const clearHover = () => { hoverPull = 0; };
     const onHoverMove = (event: PointerEvent) => {
       if (coarsePointer || reducedMotion || event.pointerType === 'touch') return;
-      const target = event.target as HTMLElement | null;
-      const overSpace = target === canvas || target?.classList.contains('arrival-layer');
-      if (!overSpace || dragging || document.pointerLockElement === canvas) {
+      if (event.target !== canvas || dragging) {
         clearHover();
         return;
       }
@@ -2775,26 +1869,12 @@ export default function BlackHoleExperience() {
       if (!event.relatedTarget) clearHover();
     };
 
-    const onPointerLock = () => {
-      const isActive = document.pointerLockElement === canvas;
-      setActive(isActive);
-      markInteraction();
-      if (!isActive) {
-        keys.clear();
-        gestureMask = 0;
-        gestureUntil = 0;
-        syncMovement();
-      }
-    };
-
     const onCanvasPointerDown = (event: PointerEvent) => {
-      if (arrivalStageRef.current !== 'exploring') return;
       if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') return;
-      if (document.pointerLockElement === canvas) return;
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       if (event.cancelable) event.preventDefault();
       dragging = true;
-      setActive(true);
+      canvas.focus({ preventScroll: true });
       markInteraction();
       lastPointerX = event.clientX;
       lastPointerY = event.clientY;
@@ -2804,8 +1884,6 @@ export default function BlackHoleExperience() {
           y: event.clientY,
         });
         if (touchPointers.size >= 2) {
-          gestureMask = 0;
-          syncMovement();
           const points = [...touchPointers.values()];
           const distance = Math.hypot(
             points[0].x - points[1].x,
@@ -2825,8 +1903,7 @@ export default function BlackHoleExperience() {
     };
 
     const onCanvasPointerMove = (event: PointerEvent) => {
-      if (arrivalStageRef.current !== 'exploring') return;
-      if (!dragging || document.pointerLockElement === canvas) return;
+      if (!dragging) return;
       if (event.cancelable) event.preventDefault();
       if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') {
         lastPointerX = event.clientX;
@@ -2858,15 +1935,11 @@ export default function BlackHoleExperience() {
               target: realityPhase === 'alternate' ? targetAlternateDistance : targetRadius,
               alternate: realityPhase === 'alternate' };
           }
-          const previous = pinchAnchor.alternate ? targetAlternateDistance : targetRadius;
           const requested = pinchZoomTarget(pinchAnchor.distance, pinchAnchor.target, pinchDistance,
             pinchAnchor.alternate ? 1 : COSMIC_ZOOM_GAIN);
           const next = THREE.MathUtils.clamp(requested,
             pinchAnchor.alternate ? alternateCrossDistance : cosmicMinRadius,
             pinchAnchor.alternate ? alternateMaxDistance : cosmicMaxRadius);
-          if (Math.abs(Math.log(next / previous)) > 0.001) {
-            playGesture(next < previous ? MUSIC_LAYERS.dub : MUSIC_LAYERS.clap);
-          }
           if (pinchAnchor.alternate) targetAlternateDistance = next;
           else targetRadius = next;
           // Reverse immediately at an endpoint instead of retaining hidden
@@ -2881,7 +1954,6 @@ export default function BlackHoleExperience() {
         lastPointerX = event.clientX;
         lastPointerY = event.clientY;
         if (dx !== 0 || dy !== 0) { markInteraction(); lastLookInputTime = performance.now(); }
-        playOrbitGesture(dx, dy);
         targetAzimuth -= dx * 0.004;
         targetElevation -= dy * 0.004;
         return;
@@ -2892,7 +1964,6 @@ export default function BlackHoleExperience() {
       lastPointerX = event.clientX;
       lastPointerY = event.clientY;
       if (dx !== 0 || dy !== 0) { markInteraction(); lastLookInputTime = performance.now(); }
-      playOrbitGesture(dx, dy);
       targetAzimuth -= dx * MOUSE_DRAG_SENSITIVITY;
       targetElevation -= dy * MOUSE_DRAG_SENSITIVITY;
     };
@@ -2910,9 +1981,6 @@ export default function BlackHoleExperience() {
       } else {
         dragging = false;
       }
-      gestureMask = 0;
-      gestureUntil = 0;
-      syncMovement();
       try {
         if (canvas.hasPointerCapture(event.pointerId)) {
           canvas.releasePointerCapture(event.pointerId);
@@ -2924,10 +1992,9 @@ export default function BlackHoleExperience() {
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (arrivalStageRef.current !== 'exploring') return;
       const target = event.target as HTMLElement | null;
       if (realityPhase === 'guide') {
-        if (target?.closest('.qua-music-dock') || target?.matches('input, textarea, select')) return;
+        if (target?.matches('input, textarea, select')) return;
         const key = event.key.toLowerCase();
         if (['a', 'd', 'arrowleft', 'arrowright'].includes(key)) {
           event.preventDefault();
@@ -2936,14 +2003,15 @@ export default function BlackHoleExperience() {
         return;
       }
       if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') return;
-      if (target?.matches('button, input, textarea, select')) return;
+      if (target?.closest('a, button, input, textarea, select, [contenteditable="true"]')) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
       const key = event.key.toLowerCase();
       // A held key from the previous realm must be released before it can
       // move the next one. Fresh presses still work normally.
       if (event.repeat && !keys.has(key)) return;
-      if (document.pointerLockElement === canvas && key.startsWith('arrow')) event.preventDefault();
+      if (!navigationKeys.has(key) && key !== 'shift') return;
+      if (key.startsWith('arrow')) event.preventDefault();
       keys.add(key);
-      syncMovement();
       if (navigationKeys.has(key)) markInteraction();
       if (key === 'r' && (realityPhase === 'cosmic' || realityPhase === 'alternate')) {
         if (realityPhase === 'alternate') {
@@ -2959,20 +2027,19 @@ export default function BlackHoleExperience() {
     const onKeyUp = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase();
       keys.delete(key);
-      syncMovement();
       if (navigationKeys.has(key)) markInteraction();
       if (key === 'w') suppressZoomUntilKeyUp = false;
     };
     const onCosmicWheel = (event: WheelEvent) => {
-      if (arrivalStageRef.current !== 'exploring') return;
       if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') return;
       event.preventDefault();
       markInteraction();
       const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1;
-      const travel = THREE.MathUtils.clamp(event.deltaY * units * 0.0018, -0.42, 0.42);
+      // Trackpads report a pinch as a series of small control-wheel deltas.
+      const sensitivity = event.ctrlKey ? 0.005 : 0.0018;
+      const travel = THREE.MathUtils.clamp(event.deltaY * units * sensitivity, -0.42, 0.42);
       if (realityPhase === 'cosmic') targetRadius *= Math.exp(travel * COSMIC_ZOOM_GAIN);
       else targetAlternateDistance *= Math.exp(travel);
-      playGesture(travel > 0 ? MUSIC_LAYERS.clap : MUSIC_LAYERS.dub);
     };
     const onBlur = () => {
       clearHover();
@@ -2982,9 +2049,6 @@ export default function BlackHoleExperience() {
       touchPointers.clear();
       pinchAnchor = null;
       dragging = false;
-      gestureMask = 0;
-      gestureUntil = 0;
-      syncMovement();
       suppressZoomUntilKeyUp = false;
     };
 
@@ -2997,9 +2061,6 @@ export default function BlackHoleExperience() {
       uniforms.uAscension.value = 0;
       uniforms.uCloudRealm.value = 0;
       radius = targetRadius = initialRadius;
-      idleViewBlend = 0;
-      idleZoomPhase = 0;
-      wasCosmicIdle = false;
       if (choice === 1) {
         realityPhase = 'alternate';
         realityMix = 1;
@@ -3041,8 +2102,6 @@ export default function BlackHoleExperience() {
     };
     const restorePortalAfterExit = () => {
       onBlur();
-      if (document.pointerLockElement === canvas) document.exitPointerLock();
-      setActive(false);
       realityPhase = 'alternate';
       realityMix = 1;
       exitFrameReady = false;
@@ -3073,10 +2132,8 @@ export default function BlackHoleExperience() {
     const pointerListenerOptions: AddEventListenerOptions = { passive: false };
     const resizeObserver = new ResizeObserver(onResize);
     resizeObserver.observe(canvas);
-    document.addEventListener('mousemove', onPointerMove);
     document.addEventListener('pointermove', onHoverMove, { passive: true });
     document.addEventListener('pointerout', onHoverOut, { passive: true });
-    document.addEventListener('pointerlockchange', onPointerLock);
     canvas.addEventListener('pointerdown', onCanvasPointerDown, pointerListenerOptions);
     canvas.addEventListener('pointermove', onCanvasPointerMove, pointerListenerOptions);
     canvas.addEventListener('pointerup', onCanvasPointerUp, pointerListenerOptions);
@@ -3095,9 +2152,7 @@ export default function BlackHoleExperience() {
       const delta = Math.min((now - lastFrameTime) / 1000, 0.04);
       lastFrameTime = now;
       if (!visible) return;
-      syncMovement();
-      const hoverEnabled = realityPhase === 'cosmic' && !dragging
-        && document.pointerLockElement !== canvas && uniforms.uMacroZoom.value < 0.001;
+      const hoverEnabled = realityPhase === 'cosmic' && !dragging && uniforms.uMacroZoom.value < 0.001;
       const hoverEase = 1.0 - Math.exp(-6.0 * delta);
       uniforms.uPointerPull.value += ((hoverEnabled ? hoverPull : 0) - uniforms.uPointerPull.value) * hoverEase;
       uniforms.uPointerLens.value.lerp(hoverPoint, hoverEase);
@@ -3112,63 +2167,16 @@ export default function BlackHoleExperience() {
         guideTurnRef.current += ((Number(right) - Number(left)) + guideSteerRef.current) * delta * 1.1;
       }
       const idle = stableReality && !reducedMotion && !dragging && !navigationActive && now - lastInteractionTime > 1200;
-      const idleViewEase = 1.0 - Math.exp(-2.4 * delta);
-      idleViewBlend += ((idle ? 1 : 0) - idleViewBlend) * idleViewEase;
-      if (idle) {
-        idleBeatPhase = (
-          idleBeatPhase
-          + delta * (idleCameraBpm / 60) * Math.PI * 2 * uniforms.uMotion.value
-        ) % (Math.PI * 2);
+      if (idle && realityPhase === 'cosmic' && radius <= COSMIC_DETAIL_RADIUS) {
+        // Pause in place as soon as a gesture begins. Ease back into the sway
+        // around the visitor's chosen angle without moving their orbit target.
+        swayTime += delta * THREE.MathUtils.smoothstep(now - lastInteractionTime, 1200, 2200);
       }
-      if (idle) {
-        const idleCadence = 0.86 + 0.14 * (0.5 + 0.5 * Math.sin(idleBeatPhase));
-        const idleOrbitStep = delta * (idleCameraBpm / 60) * 0.024
-          * idleFlowSpeed * 1.09 * idleCadence * idleViewBlend * uniforms.uMotion.value;
-        targetAzimuth += idleOrbitStep;
-      }
-
-      const cosmicIdle = idle && realityPhase === 'cosmic' && targetRadius <= COSMIC_DETAIL_RADIUS;
-      if (cosmicIdle && !wasCosmicIdle) {
-        const logNear = Math.log(idleNearRadius);
-        const logFar = Math.log(idleFarRadius);
-        const currentZoomProgress = THREE.MathUtils.clamp(
-          (Math.log(targetRadius) - logNear) / (logFar - logNear),
-          0,
-          1,
-        );
-        const phaseAtRadius = Math.acos(1 - currentZoomProgress * 2);
-        idleZoomPhase = idleZoomPhase <= Math.PI
-          ? phaseAtRadius
-          : Math.PI * 2 - phaseAtRadius;
-      }
-      if (cosmicIdle) {
-        idleZoomPhase = (
-          idleZoomPhase
-          + delta * Math.PI / idleZoomOneWaySeconds
-            * idleFlowSpeed * uniforms.uMotion.value
-        ) % (Math.PI * 2);
-        const zoomBreath = 0.5 - 0.5 * Math.cos(idleZoomPhase);
-        targetRadius = Math.exp(THREE.MathUtils.lerp(
-          Math.log(idleNearRadius),
-          Math.log(idleFarRadius),
-          zoomBreath,
-        ));
-      }
-      wasCosmicIdle = cosmicIdle;
       const cosmicBpm = idle ? idleBpm : activeBpm;
-      const audioBeat = audioEngineRef.current?.getBeat() ?? null;
-      uniforms.uMusicBeat.value = reducedMotion ? 0
-        : audioBeat ?? uniforms.uMusicBeat.value + delta * (MUSIC_BPM / 60);
-      if (audioBeat !== null && uniforms.uMotion.value > 0) {
-        if (audioBeatOffset === null) {
-          audioBeatOffset = uniforms.uCosmicBeat.value - audioBeat;
-        }
-        uniforms.uCosmicBeat.value = audioBeat + audioBeatOffset;
-      } else {
-        audioBeatOffset = null;
-        uniforms.uCosmicBeat.value += delta * (cosmicBpm / 60) * uniforms.uMotion.value;
-      }
-      uniforms.uAltBeat.value += delta * (MUSIC_BPM / 120) * uniforms.uMotion.value;
+      uniforms.uCometBeat.value = reducedMotion ? 0
+        : uniforms.uCometBeat.value + delta * (ANIMATION_BPM / 60);
+      uniforms.uCosmicBeat.value += delta * (cosmicBpm / 60) * uniforms.uMotion.value;
+      uniforms.uAltBeat.value += delta * (ANIMATION_BPM / 120) * uniforms.uMotion.value;
 
       const boost = keys.has('shift') ? 2.15 : 1;
       if (stableReality) {
@@ -3193,8 +2201,8 @@ export default function BlackHoleExperience() {
       targetAzimuth = Math.atan2(Math.sin(targetAzimuth), Math.cos(targetAzimuth));
       targetElevation = Math.atan2(Math.sin(targetElevation), Math.cos(targetElevation));
 
-      const orbitEase = 1.0 - Math.exp(-6.4 * delta);
-      const zoomEase = 1.0 - Math.exp(-5.0 * delta);
+      const orbitEase = 1.0 - Math.exp(-(realityPhase === 'cosmic' ? 18 : 6.4) * delta);
+      const zoomEase = 1.0 - Math.exp(-(realityPhase === 'cosmic' ? 12 : 5) * delta);
       const previousAzimuth = azimuth;
       const previousElevation = elevation;
       const previousAlternateDistance = alternateDistance;
@@ -3258,8 +2266,6 @@ export default function BlackHoleExperience() {
         targetAzimuth = azimuth;
         targetElevation = elevation;
         onBlur();
-        if (document.pointerLockElement === canvas) document.exitPointerLock();
-        setActive(false);
         setAscensionActive(true);
         updateBasis();
       }
@@ -3308,9 +2314,6 @@ export default function BlackHoleExperience() {
       } else if (realityPhase === 'returning' && !destinationRequested) {
         if (exitFrameReady) {
           destinationRequested = true;
-          audioWantedRef.current = false;
-          audioEngineRef.current?.setMuted(true);
-          setSoundOn(false);
           try {
             sessionStorage.setItem(PORTAL_ARRIVAL_KEY, String(Date.now()));
           } catch {
@@ -3342,6 +2345,7 @@ export default function BlackHoleExperience() {
       uniforms.uAltDistance.value = alternateDistance;
       if (now >= nextNavigationTelemetry) {
         canvas.dataset.realm = realityPhase;
+        canvas.dataset.radius = radius.toFixed(3);
         canvas.dataset.realmDistance = alternateDistance.toFixed(2);
         canvas.dataset.realmAzimuth = azimuth.toFixed(4);
         canvas.dataset.realmElevation = elevation.toFixed(4);
@@ -3373,10 +2377,8 @@ export default function BlackHoleExperience() {
       window.cancelAnimationFrame(frame);
       window.removeEventListener('pageshow', onPageShow);
       shell?.style.removeProperty('--portal-exit-fade');
-      document.removeEventListener('mousemove', onPointerMove);
       document.removeEventListener('pointermove', onHoverMove);
       document.removeEventListener('pointerout', onHoverOut);
-      document.removeEventListener('pointerlockchange', onPointerLock);
       canvas.removeEventListener('pointerdown', onCanvasPointerDown, pointerListenerOptions);
       canvas.removeEventListener('pointermove', onCanvasPointerMove, pointerListenerOptions);
       canvas.removeEventListener('pointerup', onCanvasPointerUp, pointerListenerOptions);
@@ -3391,211 +2393,43 @@ export default function BlackHoleExperience() {
       guideChoiceRef.current = null;
       guideSteerRef.current = 0;
       cosmicGuide.dispose();
+      diskNoise.dispose();
       material.dispose();
       geometry.dispose();
       renderer.dispose();
     };
   }, []);
 
-  const enter = () => {
-    if (ascensionActive || arrivalStageRef.current !== 'exploring') return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.focus({ preventScroll: true });
-
-    const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
-    if (!finePointer || typeof canvas.requestPointerLock !== 'function') {
-      setActive(true);
-      return;
-    }
-
-    try {
-      const request = canvas.requestPointerLock();
-      request?.catch(() => setActive(false));
-    } catch {
-      setActive(false);
-    }
-  };
-
   return (
     <main className={`experience-shell${ascensionActive ? ' experience-shell--cloud' : ''}`}>
       <canvas
         ref={canvasRef}
         className="space-canvas"
-        tabIndex={ascensionActive || arrivalOpen ? -1 : 0}
+        tabIndex={ascensionActive || !supported ? -1 : 0}
         aria-label={ascensionActive ? 'A white cloud realm with a golden pyramid and your luminous toroidal energy field in the foreground' : alternateRealityActive
           ? 'Interactive chrome portal realm floating above an ocean with a solid-black sphere'
           : 'Interactive three-dimensional view of a black hole and accretion disk'}
-        aria-describedby={ascensionActive || arrivalOpen ? undefined : 'controls'}
-        aria-hidden={arrivalOpen || guideStage !== 'hidden'}
-        style={ascensionActive || arrivalOpen ? { pointerEvents: 'none' } : undefined}
-        onPointerDown={arrivalOpen ? undefined : unlockAudio}
-        onClick={enter}
+        aria-describedby={ascensionActive || !supported ? undefined : 'controls keyboard-controls'}
+        aria-hidden={guideStage !== 'hidden' || !supported}
+        style={ascensionActive ? { pointerEvents: 'none' } : undefined}
       />
+
+      <a className="main-site-link" href={ORIGINAL_QUA_SITE_URL}>
+        <img src="/qua-wordmark.svg" alt="QUA" width="572" height="234" />
+        <span>Main site <span aria-hidden="true">↗</span></span>
+      </a>
 
       {!supported && <div className="fallback" role="alert">This browser cannot render the live space.</div>}
 
-      {arrivalOpen && (
-        <div
-          className="arrival-layer"
-          onPointerDown={(event) => {
-            arrivalSpacePressRef.current = event.target === event.currentTarget && event.isPrimary && event.button === 0
-              ? { id: event.pointerId, x: event.clientX, y: event.clientY, dragged: false }
-              : null;
-          }}
-          onPointerMove={(event) => {
-            const press = arrivalSpacePressRef.current;
-            if (press?.id === event.pointerId && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 8) press.dragged = true;
-          }}
-          onPointerCancel={() => { arrivalSpacePressRef.current = null; }}
-          onClick={(event) => {
-            const press = arrivalSpacePressRef.current;
-            arrivalSpacePressRef.current = null;
-            if (event.target === event.currentTarget && event.button === 0 && press && !press.dragged
-              && Math.hypot(event.clientX - press.x, event.clientY - press.y) <= 8) explore();
-          }}
-        >
-          <section
-            ref={arrivalPanelRef}
-            className={`arrival-panel arrival-panel--${arrivalStage}`}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="arrival-title"
-            aria-describedby="arrival-description"
-          >
-            <img className="arrival-brand" src="/qua-wordmark.svg" alt="QUA" width="572" height="234" />
-                <h1 id="arrival-title">Follow your curiosity.</h1>
-                <p id="arrival-description">A little wandering can lead somewhere unexpected.</p>
-                <div className="arrival-choices">
-                  <button type="button" className="arrival-choice arrival-choice--main" onClick={explore}>
-                    <span>Find your center</span><span aria-hidden="true">↗</span>
-                  </button>
-                  <a className="arrival-direct" href={ORIGINAL_QUA_SITE_URL}>
-                    Enter main site <span aria-hidden="true">→</span>
-                  </a>
-                </div>
-          </section>
+      {supported && !ascensionActive && (
+        <div className="orbit-hints">
+          <p id="controls">
+            <span className="orbit-hint-desktop">{alternateRealityActive ? 'Scroll forward to enter the portal' : 'Drag to orbit · Scroll to zoom'}</span>
+            <span className="orbit-hint-touch">{alternateRealityActive ? 'Spread two fingers to enter the portal' : 'Drag to orbit · Pinch to zoom'}</span>
+          </p>
+          <p id="keyboard-controls">Arrow keys orbit · W / S zoom · R resets</p>
         </div>
       )}
-
-      {!arrivalOpen && !ascensionActive && <div className={`explore-whisper${exploreHint || alternateRealityActive ? ' explore-whisper--visible' : ''}${alternateRealityActive ? ' explore-whisper--portal' : ''}`}>
-        <p role="status">{alternateRealityActive ? 'Keep pushing forward…' : 'Explore, expand, evolve, enjoy. Your center is your portal.'}</p>
-        {alternateRealityActive && <span className="portal-travel-hint"><span className="portal-key-hint">Hold W · scroll forward</span><span className="portal-touch-hint">Pinch outward to move closer</span></span>}
-        <a href={ORIGINAL_QUA_SITE_URL}>Enter main site <span aria-hidden="true">↗</span></a>
-      </div>}
-
-      {!arrivalOpen && <div ref={musicDockRef} className="qua-music-dock">
-        {musicMenuOpen && (
-          <div id="qua-music-menu" className="qua-music-menu" role="group" aria-label="Music playback">
-            <span>QUA · SOUND</span>
-            <div>
-              <button type="button" aria-pressed={soundOn} onClick={() => startAudio()}>Play</button>
-              <button type="button" aria-pressed={!soundOn} onClick={() => {
-                audioWantedRef.current = false;
-                audioEngineRef.current?.setMuted(true);
-                setSoundOn(false);
-              }}>Pause</button>
-            </div>
-            <small>{soundOn ? 'In joy, play.' : 'A moment of stillness.'}</small>
-          </div>
-        )}
-        <button
-          type="button"
-          className="qua-music-button"
-          aria-label="QUA music controls"
-          aria-expanded={musicMenuOpen}
-          aria-controls="qua-music-menu"
-          title="QUA · Music controls"
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={() => {
-            if (document.pointerLockElement) document.exitPointerLock();
-            setMusicMenuOpen(!musicMenuOpen);
-          }}
-        ><QuaOrb active={false} /></button>
-      </div>}
-
-      {!arrivalOpen && !ascensionActive && <div className="hud-stack">
-        <aside id="controls" className={`controls ${active ? 'controls--active' : ''}`} aria-label="Experience controls">
-          <div className="controls-heading">
-            <span className="status-dot" />
-            <span className="controls-heading__label">
-              <span className="controls-heading__desktop">
-                {alternateRealityActive ? 'PORTAL REALM ACTIVE' : active ? 'ORBIT ACTIVE' : 'CLICK SPACE TO ENTER'}
-              </span>
-              <span className="controls-heading__touch">
-                {alternateRealityActive ? 'PORTAL REALM ACTIVE' : active ? 'TOUCH ORBIT ACTIVE' : 'TOUCH SPACE TO ENTER'}
-              </span>
-            </span>
-            <button
-              type="button"
-              className={`sound-toggle ${soundOn ? 'sound-toggle--on' : ''}`}
-              aria-label={soundOn ? 'Mute ambient dub techno' : 'Play ambient dub techno'}
-              aria-pressed={soundOn}
-              title={soundOn ? 'Mute ambient dub' : 'Play ambient dub'}
-              onPointerDown={(event) => event.stopPropagation()}
-              onClick={(event) => {
-                event.stopPropagation();
-                toggleAudio();
-              }}
-            >
-              <span />
-              <span />
-              <span />
-            </button>
-          </div>
-          {alternateRealityActive ? (
-            <>
-              <dl className="desktop-controls">
-                <div><dt>Orbit</dt><dd>Mouse <span>/</span> <kbd>&#8593;&#8595;&#8592;&#8594;</kbd></dd></div>
-                <div><dt>Travel forward</dt><dd><kbd>W</kbd></dd></div>
-                <div><dt>Drift back</dt><dd><kbd>S</kbd></dd></div>
-                <div><dt>Recenter</dt><dd><kbd>R</kbd></dd></div>
-                <div><dt>Release</dt><dd><kbd>ESC</kbd></dd></div>
-              </dl>
-              <dl className="touch-controls">
-                <div><dt>Orbit</dt><dd>One-finger drag</dd></div>
-                <div><dt>Enter sphere</dt><dd>Pinch outward</dd></div>
-                <div><dt>Retreat to ocean</dt><dd>Pinch inward</dd></div>
-              </dl>
-            </>
-          ) : (
-            <>
-              <dl className="desktop-controls">
-                <div><dt>Orbit</dt><dd>Mouse <span>/</span> <kbd>&#8593;&#8595;&#8592;&#8594;</kbd></dd></div>
-                <div><dt>Approach / retreat</dt><dd><kbd>W</kbd><span>/</span><kbd>S</kbd></dd></div>
-                <div><dt>Below / above</dt><dd><kbd>Q</kbd><span>/</span><kbd>E</kbd></dd></div>
-                <div><dt>Recenter</dt><dd><kbd>R</kbd></dd></div>
-                <div><dt>Release</dt><dd><kbd>ESC</kbd></dd></div>
-              </dl>
-              <dl className="touch-controls">
-                <div><dt>Orbit</dt><dd>One-finger drag</dd></div>
-                <div><dt>Approach</dt><dd>Pinch outward</dd></div>
-                <div><dt>Retreat</dt><dd>Pinch inward</dd></div>
-              </dl>
-            </>
-          )}
-          <div className="track-picker" role="group" aria-label={`Choose a ${MUSIC_BPM} BPM base track`}>
-            <div className="track-picker__label">BASE TRACK <span>{MUSIC_BPM} BPM</span></div>
-            <div className="track-picker__options">
-              {BASE_TRACKS.map((track) => (
-                <button
-                  key={track.id}
-                  type="button"
-                  aria-pressed={baseTrack === track.id}
-                  title={`${track.description}. Changes on the next bar.`}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    chooseTrack(track.id);
-                  }}
-                >{track.label}</button>
-              ))}
-            </div>
-          </div>
-          <p className="music-guide">Left · hats / Right · shaker<br />Up · pad / Down · pulse<br />Approach · dub / Retreat · clap on 2 &amp; 4</p>
-          <p className="music-guide music-guide--quiet">Hold to loop. Release · rides for 8 seconds.</p>
-        </aside>
-      </div>}
 
       {guideStage !== 'hidden' && (
         <div
@@ -3639,12 +2473,10 @@ export default function BlackHoleExperience() {
         </section>
       )}
 
-      <p className="sr-only" aria-live="polite" aria-hidden={arrivalOpen}>
+      <p className="sr-only" role="status">
         {ascensionActive
           ? 'Beyond the last star. Meet the golden guide and choose a path.'
-          : alternateRealityActive
-          ? 'Portal realm active. Keep pushing forward through the red frames. The path keeps turning left, then climbs continuously through the two central boxes into the portal. The central sphere leads into the original QUA experience.'
-          : active ? 'Immersive controls active. Press Escape to release the cursor.' : 'Immersive controls inactive.'}
+          : alternateRealityActive ? 'Portal realm active. Move forward through the red frames to reach the main site.' : ''}
       </p>
     </main>
   );
