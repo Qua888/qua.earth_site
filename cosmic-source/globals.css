@@ -351,20 +351,3 @@ body {
 .screen-toggle svg { filter: drop-shadow(0 1px 2px #12051c) drop-shadow(0 0 4px #ff86535c); }
 .screen-toggle:focus-visible { outline: 1px solid #ffce99; }
 .screen-toggle:hover, .screen-toggle:active { color: white; }
-.screen-tip {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  width: min(260px, 78vw);
-  margin: 0;
-  padding: 11px 14px;
-  color: #ffe9d7;
-  background: #0e061bed;
-  border: 1px solid #ffc79745;
-  border-radius: 14px;
-  font: 500 13px/1.45 var(--qua-font);
-  pointer-events: none;
-}
-.screen-mode[data-clean] ~ :is(.qua-signature, .crystal-egg, .orbit-hints) {
-  visibility: hidden;
-}

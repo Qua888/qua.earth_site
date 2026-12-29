@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 type FullscreenDocument = Document & {
   webkitFullscreenElement?: Element;
@@ -11,80 +11,49 @@ export function FullscreenControl({ unlockSound }: { unlockSound: () => void }) 
   const doc = document as FullscreenDocument;
   const root = doc.documentElement as FullscreenRoot;
   const isFullscreen = () => Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
-  const [native, setNative] = useState(isFullscreen);
-  const [clean, setClean] = useState(false);
-  const [showTip, setShowTip] = useState(false);
-  const tipSeen = useRef(false);
-  const active = native || clean;
+  const standard = doc.fullscreenEnabled && typeof root.requestFullscreen === 'function'
+    && typeof doc.exitFullscreen === 'function';
+  const webkit = doc.webkitFullscreenEnabled && typeof root.webkitRequestFullscreen === 'function'
+    && typeof doc.webkitExitFullscreen === 'function';
+  const [active, setActive] = useState(isFullscreen);
+  const [denied, setDenied] = useState(false);
 
   useEffect(() => {
-    const sync = () => {
-      setNative(isFullscreen());
-      setClean(false);
-    };
+    const sync = () => setActive(isFullscreen());
+    const fail = () => setDenied(true);
     doc.addEventListener('fullscreenchange', sync);
     doc.addEventListener('webkitfullscreenchange', sync);
+    doc.addEventListener('webkitfullscreenerror', fail);
     window.addEventListener('pageshow', sync);
     return () => {
       doc.removeEventListener('fullscreenchange', sync);
       doc.removeEventListener('webkitfullscreenchange', sync);
+      doc.removeEventListener('webkitfullscreenerror', fail);
       window.removeEventListener('pageshow', sync);
     };
   }, []);
 
-  useEffect(() => {
-    if (!clean) return;
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        setClean(false);
-      }
-    };
-    window.addEventListener('keydown', escape, true);
-    const timeout = window.setTimeout(() => setShowTip(false), 5200);
-    return () => {
-      window.removeEventListener('keydown', escape, true);
-      window.clearTimeout(timeout);
-    };
-  }, [clean]);
+  if (!active && (denied || (!standard && !webkit))) return null;
 
   const toggle = async () => {
-    if (clean) {
-      setClean(false);
-      return;
-    }
-    if (isFullscreen()) {
-      try {
-        if (doc.exitFullscreen) await doc.exitFullscreen();
-        else doc.webkitExitFullscreen?.();
-      } catch { setNative(isFullscreen()); }
-      return;
-    }
-    unlockSound();
     try {
-      if (doc.fullscreenEnabled && root.requestFullscreen) {
-        await root.requestFullscreen({ navigationUI: 'hide' });
+      if (isFullscreen()) {
+        if (doc.fullscreenElement) await doc.exitFullscreen();
+        else doc.webkitExitFullscreen?.();
         return;
       }
-      if (doc.webkitFullscreenEnabled && root.webkitRequestFullscreen) {
-        root.webkitRequestFullscreen();
-        return;
-      }
+      unlockSound();
+      if (standard) await root.requestFullscreen({ navigationUI: 'hide' });
+      else root.webkitRequestFullscreen?.();
     } catch {
-      // Some embedded browsers expose the API but deny the request.
+      // A browser can expose the API but reject fullscreen in this context.
+      if (!isFullscreen()) setDenied(true);
     }
-    // On phones without page fullscreen, give the whole available
-    // viewport to the scene. The same corner button restores the controls.
-    setClean(true);
-    const standalone = matchMedia('(display-mode: standalone)').matches
-      || (navigator as Navigator & { standalone?: boolean }).standalone;
-    setShowTip(!tipSeen.current && !standalone && /iPhone|iPod/.test(navigator.userAgent));
-    tipSeen.current = true;
   };
 
-  const label = clean ? 'Show controls' : native ? 'Exit fullscreen' : 'Enter fullscreen';
+  const label = active ? 'Exit fullscreen' : 'Enter fullscreen';
   return (
-    <div className="screen-mode" data-clean={clean || undefined}>
+    <div className="screen-mode">
       <button type="button" className="screen-toggle" onClick={toggle}
         title={label} aria-label={label} aria-pressed={active}>
         <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -95,9 +64,6 @@ export function FullscreenControl({ unlockSound }: { unlockSound: () => void }) 
           <path d="M12 8.5Q12.4 11.6 15.5 12Q12.4 12.4 12 15.5Q11.6 12.4 8.5 12Q11.6 11.6 12 8.5Z" fill="#ffb57e"/>
         </svg>
       </button>
-      {clean && showTip && <p className="screen-tip" role="status">
-        In Safari, choose Share → Add to Home Screen. Open QUA from there to hide the browser bars.
-      </p>}
     </div>
   );
 }
