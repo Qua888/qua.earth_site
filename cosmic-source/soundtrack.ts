@@ -2,13 +2,18 @@
 export const TRACK_BPM = 116;
 const INTRO = 3.33;
 const TOGGLE = 1.11;
-const trackUrl = new URL('./cosmic-breath.mp3', import.meta.url).href;
+// The iPhone mix has the same 3.33s envelope baked in. During a native
+// scroll Safari can play media while its Web Audio graph is still suspended.
+const nativeIntro = /iPhone|iPod/.test(navigator.userAgent);
+const trackUrl = nativeIntro
+  ? new URL('./cosmic-breath-faded.m4a', import.meta.url).href
+  : new URL('./cosmic-breath.mp3', import.meta.url).href;
 
 export function createSoundtrack(context: AudioContext) {
   const audio = new Audio(trackUrl);
   audio.preload = 'auto';
   audio.loop = true;
-  const source = context.createMediaElementSource(audio);
+  let source: MediaElementAudioSourceNode | undefined;
   const envelope = context.createGain();
   const volume = context.createGain();
   const spectrum = context.createAnalyser();
@@ -16,8 +21,14 @@ export function createSoundtrack(context: AudioContext) {
   spectrum.smoothingTimeConstant = 0.65;
   const bins = new Float32Array(spectrum.frequencyBinCount);
   const binWidth = context.sampleRate / spectrum.fftSize;
-  source.connect(envelope).connect(volume).connect(spectrum).connect(context.destination);
+  envelope.connect(volume).connect(spectrum).connect(context.destination);
   volume.gain.value = 0;
+  function connectGraph() {
+    if (source) return;
+    source = context.createMediaElementSource(audio);
+    source.connect(envelope);
+  }
+  if (!nativeIntro) connectGraph();
   let pauseTimer: number | undefined;
   let wanted = false;
   let request = 0;
@@ -38,7 +49,7 @@ export function createSoundtrack(context: AudioContext) {
   // The loop envelope and listener volume are independent. Re-anchor the
   // loop to media time on a seek, a native loop or a buffering interruption.
   function scheduleLoop() {
-    if (!Number.isFinite(audio.duration)) return;
+    if (nativeIntro || !Number.isFinite(audio.duration)) return;
     const now = context.currentTime;
     const time = audio.currentTime;
     const remaining = Math.max(0, audio.duration - time);
@@ -64,14 +75,31 @@ export function createSoundtrack(context: AudioContext) {
     return Math.min(1, (peak - floor) / range);
   }
 
+  function enableAnalysis() {
+    if (source || !wanted) return;
+    // Switch the same playing element to the analyser without restarting.
+    void context.resume().then(() => {
+      if (source || !wanted || context.state !== 'running') return;
+      volume.gain.value = 1;
+      connectGraph();
+    }).catch(() => { /* The native player can continue on its own. */ });
+  }
+
   return {
-    async start(mode: 'auto' | 'gesture' | 'button') {
+    enableAnalysis,
+    async start(mode: 'auto' | 'gesture' | 'button' | 'touch') {
       const id = ++request;
       wanted = true;
       window.clearTimeout(pauseTimer);
       let timeout: number | undefined;
       try {
         if (audio.error) audio.load();
+        if (!source && mode !== 'button') {
+          if (mode === 'gesture') enableAnalysis();
+          await audio.play();
+          return id === request;
+        }
+        connectGraph();
         // Keep both calls synchronous with the gesture. On some phones
         // resume() stays pending instead of rejecting blocked autoplay.
         const play = Promise.all([context.resume(), audio.play()]);
@@ -84,7 +112,7 @@ export function createSoundtrack(context: AudioContext) {
         } else await play;
         if (id !== request) return false;
         scheduleLoop();
-        fade(volume.gain, 1, mode === 'button' ? TOGGLE : INTRO);
+        fade(volume.gain, 1, mode === 'button' ? TOGGLE : nativeIntro ? 0 : INTRO);
         return true;
       } catch {
         if (id === request) {
@@ -100,26 +128,31 @@ export function createSoundtrack(context: AudioContext) {
       if (!wanted) return;
       wanted = false;
       request++;
+      if (!source) {
+        // The sound button itself can authorize the graph for a soft stop.
+        volume.gain.value = 1;
+        connectGraph();
+        void context.resume().catch(() => audio.pause());
+      } else if (audio.readyState < 2 || context.state !== 'running') audio.pause();
       fade(volume.gain, 0, TOGGLE);
-      if (audio.readyState < 2 || context.state !== 'running') audio.pause();
       pauseTimer = window.setTimeout(() => {
         audio.pause();
         void context.suspend();
       }, TOGGLE * 1000 + 30);
     },
     sample() {
-      if (audio.paused || audio.readyState < 2 || !Number.isFinite(audio.duration) || context.state !== 'running') return null;
+      if (audio.paused || audio.readyState < 2 || !Number.isFinite(audio.duration) || (source && context.state !== 'running')) return null;
       const time = audio.currentTime;
       if (time + 1 < previousTime) cycles++;
       previousTime = time;
-      spectrum.getFloatFrequencyData(bins);
+      if (source) spectrum.getFloatFrequencyData(bins);
       return {
         beat: (cycles * audio.duration + time) * TRACK_BPM / 60,
         // The final seconds of the mix are a silent tail, even though the
         // media element continues to play until the loop boundary.
-        cruising: time < audio.duration - INTRO && volume.gain.value > 0.001,
-        bass: band(25, 145, -48, 34),
-        air: band(4200, 11500, -71, 33),
+        cruising: time < audio.duration - INTRO && (!source || volume.gain.value > 0.001),
+        bass: source ? band(25, 145, -48, 34) : 0,
+        air: source ? band(4200, 11500, -71, 33) : 0,
       };
     },
     dispose() {
@@ -129,7 +162,7 @@ export function createSoundtrack(context: AudioContext) {
       audio.pause();
       audio.removeAttribute('src');
       audio.load();
-      source.disconnect();
+      source?.disconnect();
       void context.close();
     },
   };

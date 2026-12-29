@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { openingSwipe } from './opening-swipe';
 import { FullscreenControl } from './FullscreenControl';
 import { createSoundtrack, TRACK_BPM } from './soundtrack';
 import { VerticalQua, CrystalEgg, type FlightHandler, type FlightCommand } from './FlightControls';
@@ -1702,10 +1703,10 @@ export default function BlackHoleExperience() {
   const flight = useRef<FlightHandler | null>(null);
   const [entering, setEntering] = useState(false);
 
-  const playSound = async (mode: 'auto' | 'gesture' | 'button') => {
+  const playSound = async (mode: 'auto' | 'gesture' | 'button' | 'touch') => {
     const id = ++soundRequest.current;
     intent.current = mode === 'auto' ? 'auto' : 'playing';
-    if (mode !== 'auto') setSound('on');
+    if (mode === 'button') setSound('on');
     let started = false;
     try {
       trackRef.current ??= createSoundtrack(new AudioContext());
@@ -1715,7 +1716,7 @@ export default function BlackHoleExperience() {
     }
     if (id !== soundRequest.current) return;
     intent.current = started ? 'playing' : 'waiting';
-    setSound(started ? 'on' : mode === 'auto' ? 'waiting' : 'retry');
+    setSound(started ? 'on' : mode === 'button' ? 'retry' : 'waiting');
   };
   const pauseSound = () => {
     soundRequest.current++;
@@ -1725,6 +1726,7 @@ export default function BlackHoleExperience() {
   };
   const unlockSound = () => {
     if (intent.current === 'waiting' || intent.current === 'auto') void playSound('gesture');
+    else if (intent.current === 'playing') trackRef.current?.enableAnalysis();
   };
   useEffect(() => {
     void playSound('auto');
@@ -1993,10 +1995,15 @@ export default function BlackHoleExperience() {
       if (!event.relatedTarget) clearHover();
     };
 
+    const opening = portalBackPose ? undefined : openingSwipe(canvas, () => {
+      if (intent.current === 'waiting' || intent.current === 'auto') {
+        void playSound('touch');
+      }
+    });
     const onCanvasPointerDown = (event: PointerEvent) => {
       if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') return;
       if (event.pointerType === 'mouse' && event.button !== 0) return;
-      if (event.cancelable) event.preventDefault();
+      if (event.cancelable && !(event.pointerType === 'touch' && opening?.ownsTouch())) event.preventDefault();
       dragging = true;
       canvas.classList.add('pointer-orbit');
       canvas.focus({ preventScroll: true });
@@ -2029,7 +2036,7 @@ export default function BlackHoleExperience() {
     };
 
     const onCanvasPointerMove = (event: PointerEvent) => {
-      if (!dragging) return;
+      if (!dragging || (event.pointerType === 'touch' && opening?.ownsTouch())) return;
       if (event.cancelable) event.preventDefault();
       if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') {
         lastPointerX = event.clientX;
@@ -2605,6 +2612,7 @@ export default function BlackHoleExperience() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisibility);
+      opening?.dispose();
       resizeObserver.disconnect();
       flight.current = null;
       guideChoiceRef.current = null;

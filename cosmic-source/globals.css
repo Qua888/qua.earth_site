@@ -136,6 +136,23 @@ body {
   background: #000;
 }
 
+html.scrollable-sky {
+  height: auto;
+  overflow: clip auto;
+  overscroll-behavior-y: auto;
+  scrollbar-width: none;
+}
+
+.scrollable-sky body {
+  height: 160vh;
+  height: 160lvh;
+  overflow: visible;
+  overscroll-behavior-y: auto;
+}
+
+.scrollable-sky .experience-shell { overflow: clip; }
+html.opening-swipe .space-canvas { touch-action: pan-y; }
+
 .experience-shell::after {
   content: '';
   position: absolute;
