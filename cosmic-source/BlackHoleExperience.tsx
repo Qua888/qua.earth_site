@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { FullscreenControl } from './FullscreenControl';
 import { createSoundtrack, TRACK_BPM } from './soundtrack';
 import { VerticalQua, CrystalEgg, type FlightHandler, type FlightCommand } from './FlightControls';
 import { closePassRadius, createCruise, ENTRY_AZIMUTH, spherePassRadius } from './cruise';
@@ -2129,7 +2130,7 @@ export default function BlackHoleExperience() {
       }
       if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') return;
       if (target?.closest('a, input, textarea, select, [contenteditable="true"]')) return;
-      if (target?.closest('button') && !target.closest('.crystal-egg, .sound-control')) return;
+      if (target?.closest('button') && !target.closest('.crystal-egg, .sound-control, .screen-toggle')) return;
       if (event.altKey || event.ctrlKey || event.metaKey) return;
       const key = event.key.toLowerCase();
       // A held key from the previous realm must be released before it can
@@ -2635,6 +2636,7 @@ export default function BlackHoleExperience() {
         style={ascensionActive ? { pointerEvents: 'none' } : undefined}
       />
 
+      {supported && <FullscreenControl unlockSound={unlockSound} />}
       <div className="qua-signature">
         <a className="main-site-link" href={ORIGINAL_QUA_SITE_URL} aria-label="QUA main site" title="QUA main site">
           <VerticalQua />
@@ -2663,7 +2665,7 @@ export default function BlackHoleExperience() {
         <div className="orbit-hints">
           <p id="controls">
             <span className="orbit-hint-desktop">{alternateRealityActive ? 'Scroll forward to enter the portal' : 'Drag to orbit · Scroll to zoom'}</span>
-            <span className="orbit-hint-touch">{alternateRealityActive ? 'Spread two fingers to enter the portal' : 'Drag to orbit · Pinch to zoom'}</span>
+            {!alternateRealityActive && <span className="orbit-hint-touch">Drag to orbit · Pinch to zoom</span>}
           </p>
           <p id="keyboard-controls">Arrow keys orbit · W / S zoom · R resets</p>
         </div>
