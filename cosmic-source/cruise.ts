@@ -17,7 +17,9 @@ export function closePassRadius(width: number, height: number) {
   return Math.min(22, Math.max(3.5, 9.15 * height / width)) / (1.09 * 1.13 ** 2 * PEAK_ZOOM);
 }
 export function spherePassRadius(detailRadius: number, scale: number) {
-  return detailRadius * scale ** 0.73 * 1.23 * 1.13 * 1.34 * 1.16 * 1.13 * 1.23;
+  // Preserve the previous framing as the reference for the wider flyby.
+  const previous = detailRadius * scale ** 0.73 * 1.23 * 1.13 * 1.34 * 1.16 * 1.13 * 1.23;
+  return previous * 1.34;
 }
 
 function smooth(t: number) {
@@ -48,16 +50,16 @@ function turn(beat: number) {
 function radialPath(entry: number, outer: number, close: number) {
   const baseClose = close * PEAK_ZOOM;
   const zoomGain = Math.log(PEAK_ZOOM);
-  const beats = [0, 14, 22, 28, 34, 44, 51, 55, 62, SPHERE_START, SPHERE_MID, SPHERE_END, 82, 88, 104, 116, 128];
+  const beats = [0, 14, 22, 28, 34, 44, 51, 57, 62, SPHERE_START, SPHERE_MID, SPHERE_END, 82, 87, 90, 104, 116, 128];
   // Scale both shoulders with the closest approach so a portrait pass
   // never overshoots its framing or flattens out before the turn.
   const approach = (fraction: number) => entry * (baseClose / entry) ** fraction;
   const retreat = (fraction: number) => baseClose * (29 / baseClose) ** fraction;
-  // One two-bar arc at the outer edge. Return through the same scale
-  // transitions and spend the remaining phrase orbiting the disk.
+  // Cross the disk/sphere boundary (radius 38) at beats 57 and 87.
+  // Spread the extra travel across both shoulders of the two-bar arc.
   const radii = [entry, approach(.25), approach(.66), baseClose,
-    retreat(.20), retreat(.585), retreat(.80), 29, 100,
-    outer * .86, outer, outer * .86, 106, 34,
+    retreat(.20), retreat(.585), retreat(.80), 38, 142,
+    outer * .86, outer, outer * .86, 136, 38, 30.5,
     13 * (entry / 10.6) ** .65, 11 * (entry / 10.6) ** .85, entry];
   const values = radii.map(Math.log);
   const rates = beats.slice(1).map((t, i) => (values[i+1] - values[i]) / (t - beats[i]));
@@ -66,6 +68,21 @@ function radialPath(entry: number, outer: number, close: number) {
     const a = rates[(i + rates.length - 1) % rates.length], b = rates[i % rates.length];
     return a * b > 0 ? 2 * a * b / (a + b) : 0;
   });
+  // Solve for the internal tangents of a clamped cubic spline. Match
+  // acceleration at the scale changes without shifting the two-bar arc.
+  function smoothPass(start: number, end: number) {
+    const weights: number[] = [];
+    for (let i = start + 1; i < end; i++) {
+      const left = beats[i] - beats[i - 1], right = beats[i + 1] - beats[i];
+      const divisor = 2 * (left + right) - right * (weights[i - 1] ?? 0);
+      weights[i] = left / divisor;
+      slopes[i] = (3 * (right * rates[i - 1] + left * rates[i]) - right * slopes[i - 1]) / divisor;
+    }
+    for (let i = end - 1; i > start; i--) slopes[i] -= weights[i] * slopes[i + 1];
+  }
+  const mid = beats.indexOf(SPHERE_MID);
+  smoothPass(beats.indexOf(44), mid);
+  smoothPass(mid, beats.indexOf(90));
   return (beat: number) => {
     const i = beats.findIndex(t => t > beat) - 1;
     const length = beats[i + 1] - beats[i];
@@ -93,6 +110,8 @@ function flightPath(entry: number, outer: number, close: number) {
       + climbRate * 16 * rise * (1 - rise) ** 2
       - 1.38 * smooth((beat - 24) / 36)
       + 0.16 * smooth((beat - 61) / 14)
+      // Skim over the nearer crystal as the second layer comes into view.
+      - 0.05 * smooth((beat - 46) / 9) + 0.145 * smooth((beat - 54) / 6.5) - 0.095 * smooth((beat - 71) / 9)
       + 0.946 * smooth((beat - 86) / 26)
       - (0.386 + climbRate) * smooth(descent)
       - climbRate * 10 * descent ** 2 * (1 - descent)

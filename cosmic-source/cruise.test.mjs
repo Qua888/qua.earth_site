@@ -9,7 +9,7 @@ const near = (a, b) => assert(Math.abs(a - b) < 1e-7, `${a} != ${b}`);
 test('Close magnification, outer distance, and turn duration', () => {
   const priorClose = 9.15 * 1318 / 3425 / (1.09 * 1.13 ** 2);
   near(priorClose / closePassRadius(3425, 1318), 1.20);
-  near(outer / (38 * 6.85410196625 ** 0.73 * 1.23 * 1.13 * 1.34 * 1.16 * 1.13), 1.23);
+  near(outer / 465.11184902395286, 1.34);
   assert.equal(TURN_BEATS, 16 * 4);
   assert.equal(SPHERE_END - SPHERE_START, 2 * 4);
 });
@@ -17,6 +17,27 @@ test('Close magnification, outer distance, and turn duration', () => {
 for (const [width, height] of [[3425, 1318], [1664, 1284], [390, 844]]) {
   const entry = 10.6 * Math.min(3.45, Math.max(1, 1.66 * height / width));
   const close = closePassRadius(width, height);
+  test(`Smooth pullback and return at ${width} × ${height}`, () => {
+    const cruise = createCruise(entry, outer, close);
+    const steps = 64;
+    let last = Math.log(entry), speed = 0, acceleration = 0;
+    for (let frame = 0; frame <= 89 * steps; frame++) {
+      const beat = frame / steps;
+      const { radius } = cruise.advance(beat, entry, .084);
+      const nextSpeed = (Math.log(radius) - last) * steps;
+      const nextAcceleration = (nextSpeed - speed) * steps;
+      if (beat === 57 || beat === 87) near(radius, 38);
+      if (beat > 28) assert(beat <= 72 ? nextSpeed > 0 : nextSpeed < 0);
+      if (beat >= 48) {
+        assert(Math.abs(nextAcceleration) < .08);
+        assert(Math.abs(nextAcceleration - acceleration) < .003);
+      }
+      last = Math.log(radius);
+      speed = nextSpeed;
+      acceleration = nextAcceleration;
+    }
+  });
+
   test(`Two complete camera passes from radius ${entry}`, () => {
     const cruise = createCruise(entry, outer, close);
     near(close * width / height, 9.15 / (1.09 * 1.13 ** 2 * 1.20));
