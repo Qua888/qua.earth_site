@@ -2,6 +2,12 @@
 
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { createSoundtrack, TRACK_BPM } from './soundtrack';
+import { VerticalQua, CrystalEgg, type FlightHandler, type FlightCommand } from './FlightControls';
+import { closePassRadius, createCruise, ENTRY_AZIMUTH, spherePassRadius } from './cruise';
+import { amethystShader, centers } from './amethyst';
+import { createDisplay } from './display';
+import { createGravityTable, gravityShader } from './gravity';
 import { accretionShader, createAccretionNoise } from './accretion-disk';
 import { COSMIC_ZOOM_GAIN, PINCH_MIN_DISTANCE, pinchZoomTarget } from './cosmic-navigation';
 import {
@@ -50,6 +56,8 @@ const fragmentShader = /* glsl */ `
   varying vec2 vUv;
   uniform vec2 uResolution;
   uniform float uCosmicBeat;
+  uniform float uCloseDetail;
+  uniform float uMist;
   uniform float uCometBeat;
   uniform float uCometSeed;
   uniform float uAltBeat;
@@ -69,7 +77,12 @@ const fragmentShader = /* glsl */ `
   uniform vec2 uPointerLens;
   uniform float uPointerPull;
 
-  #define STEPS 58
+  uniform vec2 uEnergy;
+  #ifdef RADIAL_GRAVITY
+    uniform highp sampler2D uGravity;
+  #else
+    ${gravityShader}
+  #endif
   const float WATER_Y = -80.0;
   const vec3 ALT_SUN_DIRECTION = vec3(-0.3107, 0.2406, -0.9195);
 
@@ -482,6 +495,7 @@ const fragmentShader = /* glsl */ `
     float extent = smoothstep(0.68, 1.05, height)
       * (1.0 - smoothstep(28.0, 40.0, height));
     float width = mix(0.1, 0.54, smoothstep(0.75, 12.0, height));
+    if (extent < 0.0001 || radial > max(1.15, width * 9.0)) return vec3(0.0);
     float angle = atan(radialVector.z, radialVector.x);
 
     float primaryFlowPhase = direction * height * 4.2 - time * 1.85;
@@ -493,7 +507,6 @@ const fragmentShader = /* glsl */ `
     float laser = exp(-pow(radial / laserWidth, 2.0));
     float tunnel = exp(-pow((radial - width * 0.72) / (width * 0.24 + 0.012), 2.0));
     float mist = exp(-radial / (width * 1.65 + 0.025));
-    float collar = exp(-pow((height - 0.92) / 0.25, 2.0)) * exp(-pow((radial - 0.52) / 0.17, 2.0));
     // A camera-visible double helix derived from the outer jet phase. The
     // projection keeps its over-under roll legible instead of losing a strand
     // whenever it moves into depth behind the white center laser.
@@ -539,7 +552,6 @@ const fragmentShader = /* glsl */ `
     float purpleRibbon = tunnel * (0.09 + counterHelix * 0.24)
       * (0.72 + chargePulse * 0.28);
     emission += violet * purpleRibbon;
-    emission += mix(hotPink, violet, 0.28 + counterHelix * 0.18) * collar * 0.58;
     vec3 crystalPurple = vec3(0.96, 0.035, 2.2);
     vec3 coreColorA = mix(
       deepAmethyst,
@@ -561,6 +573,23 @@ const fragmentShader = /* glsl */ `
       * (coreGlowA + coreGlowB)
       * coreCrossing
       * 0.22;
+    // Signed height carries one wave down both halves of the jet. Keep
+    // the central gap, surrounding pink helix and disk occlusion intact.
+    float ringFade = uMist * uCloseDetail;
+    if (ringFade > 0.0 && radial < 4.0 * laserWidth) {
+      // Lengthen the wave away from the gap so perspective doesn't
+      // compress the receding lower jet into a dotted line.
+      float travel = 7.0 * atan(axisY * 0.66) + time * 1.85;
+      float emerald = smoothstep(-0.76, 0.76, sin(travel));
+      vec3 stream = mix(vec3(0.025, 0.38, 3.15), vec3(0.015, 2.85, 0.62), emerald);
+      float distanceFromAxis = radial / laserWidth;
+      float halo = exp(-0.48 * distanceFromAxis * distanceFromAxis);
+      float crest = smoothstep(0.56, 1.0, cos(travel));
+      // Make space in the white laser for saturated color at the peak.
+      emission *= 1.0 - ringFade * (1.0 - smoothstep(0.48, 1.95, distanceFromAxis));
+      emission += ringFade * (stream * (0.92 * laser + 0.54 * halo)
+        + vec3(0.40, 1.15, 1.25) * crest * laser * laser);
+    }
     return emission * extent;
   }
 
@@ -1085,33 +1114,28 @@ const fragmentShader = /* glsl */ `
       * (pin * presence * detail * 1.8 + (1.0 - detail) * 0.0015);
   }
 
+  ${amethystShader}
+
   float matrixSphereHit(vec3 origin, vec3 ray, out vec3 center, out float id) {
     float nearest = 1000.0;
     center = vec3(0.0);
     id = 0.0;
-    // A finite cuboctahedral lattice: center, six axial, twelve edge spheres.
-    for (int x = -1; x <= 1; x++) {
-      for (int y = -1; y <= 1; y++) {
-        for (int z = -1; z <= 1; z++) {
-          if (abs(x) + abs(y) + abs(z) > 2) continue;
-          vec3 cell = vec3(float(x), float(y), float(z));
-          float gathering = smoothstep(0.01, 2.6, uAscension);
-          float sphereRadius = mix(1.0, 0.018, smoothstep(2.55, 3.85, uAscension));
-          vec3 c = cell * 2.65 * (1.0 - gathering);
-          vec3 oc = origin - c;
-          float b = dot(oc, ray);
-          // Avoid subtracting large squared distances on mobile GPUs.
-          vec3 closest = oc - ray * b;
-          float d = sphereRadius * sphereRadius - dot(closest, closest);
-          if (d < 0.0) continue;
-          float root = sqrt(d);
-          float t = -b - root;
-          if (t < 0.001) t = -b + root;
-          if (t > 0.001 && t < nearest) {
-            nearest = t; center = c;
-            id = dot(cell, vec3(13.1, 47.3, 83.7));
-          }
-        }
+    float gathering = smoothstep(0.01, 2.6, uAscension);
+    float sphereRadius = mix(1.0, 0.018, smoothstep(2.55, 3.85, uAscension));
+    for (int i = 0; i < ${centers.length}; i++) {
+      vec3 c = crystals[i] * crystalSpacing * (1.0 - gathering);
+      vec3 oc = origin - c;
+      float b = dot(oc, ray);
+      // Avoid subtracting large squared distances on mobile GPUs.
+      vec3 closest = oc - ray * b;
+      float d = sphereRadius * sphereRadius - dot(closest, closest);
+      if (d < 0.0) continue;
+      float root = sqrt(d);
+      float t = -b - root;
+      if (t < 0.001) t = -b + root;
+      if (t > 0.001 && t < nearest) {
+        nearest = t; center = c;
+        id = dot(crystals[i], vec3(13.1, 47.3, 83.7));
       }
     }
     return nearest;
@@ -1132,7 +1156,11 @@ const fragmentShader = /* glsl */ `
     // A miniature cosmic core keeps the black-hole/jet silhouette readable
     // after its original ray-marched image becomes smaller than a pixel.
     vec3 impact = origin + ray * max(dot(center - origin, ray), 0.0) - center;
-    vec2 coreUv = vec2(dot(impact, uCameraRight), dot(impact, uCameraUp));
+    // Keep the miniature jets aligned with the physical tethers as the
+    // camera rolls. Use the local sightline even near the viewport edges.
+    vec3 coreRight = cross(ray, vec3(0.0, 1.0, 0.0));
+    coreRight = dot(coreRight, coreRight) > 0.00001 ? normalize(coreRight) : uCameraRight;
+    vec2 coreUv = vec2(dot(impact, coreRight), dot(impact, cross(coreRight, ray)));
     // The reference's luminous depth: refracted star layers, green/gold
     // nebular haze and fine radial light around each tiny cosmic center.
     float mistField = noise2(coreUv * 2.8 + vec2(id * 0.17, generation))
@@ -1173,8 +1201,9 @@ const fragmentShader = /* glsl */ `
     vec3 center;
     float id;
     float t = matrixSphereHit(origin, ray, center, id);
-    if (t > 999.0) return vec3(0.0003, 0.0002, 0.0007);
-    vec3 color = matrixSurface(origin, ray, center, t, id, generation);
+    vec3 color = crystalLinks(origin, ray, t);
+    if (t > 999.0) return color + vec3(0.0003, 0.0002, 0.0007);
+    color += matrixSurface(origin, ray, center, t, id, generation);
     // These are actual 3D child clusters, not a repeated pattern painted on
     // the parent. Their transforms match the previous scale exactly, so it
     // remains nested inside the newly revealed parent as the zoom proceeds.
@@ -1185,6 +1214,7 @@ const fragmentShader = /* glsl */ `
       float childGeneration = generation - float(depth) - 1.0;
       if (childGeneration < 0.0) break;
       t = matrixSphereHit(childOrigin, ray, center, id);
+      if (depth == 0) color += crystalLinks(childOrigin, ray, t) * weight;
       if (t > 999.0) break;
       vec3 childNormal = normalize(childOrigin + ray * t - center);
       float resolvable = 1.0 - smoothstep(0.12, 0.45, length(fwidth(childNormal)));
@@ -1414,34 +1444,21 @@ const fragmentShader = /* glsl */ `
       viewRay = rd;
     }
 
-    vec3 pos = ro;
     vec3 radiance = vec3(0.0);
-    float closest = 1000.0;
-    float swallowed = 0.0;
-
-    for (int i = 0; i < STEPS; i++) {
-      float r = length(pos);
-      closest = min(closest, r);
-
-      if (r < 0.73) {
-        swallowed = 1.0;
-        break;
-      }
-
-      if (r > 13.5 && dot(pos, rd) > 0.0) {
-        break;
-      }
-
-      float midStepBlend = smoothstep(5.4, 6.2, r);
-      float farStepBlend = smoothstep(12.5, 14.5, r);
-      float stepRatio = mix(0.055, 0.09, farStepBlend);
-      float stepCap = mix(0.28, 0.58, midStepBlend);
-      stepCap = mix(stepCap, 3.0, farStepBlend);
-      float dt = clamp(r * stepRatio, 0.025, stepCap);
-      vec3 transverse = pos - rd * dot(pos, rd);
-      rd = normalize(rd - transverse * (1.28 / (r * r * r + 0.045)) * dt);
-      pos += rd * dt;
-    }
+    float closest, swallowed;
+    #ifdef RADIAL_GRAVITY
+      vec3 inward = -normalize(ro);
+      float axial = dot(rd, inward);
+      vec3 lateral = rd - axial * inward;
+      float side = length(lateral);
+      float angle = atan(side, axial);
+      vec4 path = texture2D(uGravity, vec2(angle / 1.6, 0.5));
+      rd = normalize(path.x * lateral / max(side, 0.000001) + path.y * inward);
+      closest = path.z;
+      swallowed = path.w;
+    #else
+      traceGravity(ro, rd, closest, swallowed);
+    #endif
 
     if (swallowed < 0.5) {
       float skyGuard = mix(0.78, 1.0, smoothstep(1.05, 2.4, closest));
@@ -1455,16 +1472,21 @@ const fragmentShader = /* glsl */ `
       radiance += distantSky * skyGuard;
     }
 
-    radiance += quasarJets(ro, viewRay, uCosmicBeat);
+    radiance += quasarJets(ro, viewRay, uCosmicBeat) * (1.0 + 0.25 * uEnergy.y);
     float centerT = max(dot(-ro, viewRay), 0.0);
     float centerDistance = length(ro + viewRay * centerT);
     float whitePoint = exp(-pow(centerDistance / 0.022, 2.0));
     float pointGlow = exp(-pow(centerDistance / 0.105, 2.0));
     radiance += vec3(0.92, 0.98, 1.35) * whitePoint * 3.0;
     radiance += vec3(0.14, 0.48, 1.1) * pointGlow * 0.18;
-    radiance += energyNodes(ro, viewRay, uCosmicBeat);
+    if (centerDistance < 0.92) {
+      radiance += energyNodes(ro, viewRay, uCosmicBeat) * (1.0 + 0.68 * uEnergy.y);
+    }
     vec4 disk = accretionDisk(ro, viewRay);
-    radiance = radiance * (1.0 - disk.a) + disk.rgb;
+    // The inner fibers have their own highlight response. Keep their
+    // chroma through the pass instead of dimming the whole disk.
+    float exposure = mix(0.90, 1.0, smoothstep(4.5, 10.6, length(ro)));
+    radiance = radiance * (1.0 - disk.a) + disk.rgb * exposure * (1.0 + 0.22 * uEnergy.x);
 
     float vignette = 1.0 - smoothstep(0.52, 1.4, length(p * vec2(0.62, 0.78))) * 0.46;
     if (uMacroZoom > 0.0 && uRealityMix < 0.001) {
@@ -1672,6 +1694,45 @@ function readPortalBackPose(): PortalExitPose | null {
 export default function BlackHoleExperience() {
   const [portalBackPose] = useState(readPortalBackPose);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const trackRef = useRef<ReturnType<typeof createSoundtrack> | null>(null);
+  const soundRequest = useRef(0);
+  const intent = useRef<'auto' | 'waiting' | 'playing' | 'muted'>('auto');
+  const [sound, setSound] = useState<'off' | 'waiting' | 'on' | 'retry'>('waiting');
+  const flight = useRef<FlightHandler | null>(null);
+  const [entering, setEntering] = useState(false);
+
+  const playSound = async (mode: 'auto' | 'gesture' | 'button') => {
+    const id = ++soundRequest.current;
+    intent.current = mode === 'auto' ? 'auto' : 'playing';
+    if (mode !== 'auto') setSound('on');
+    let started = false;
+    try {
+      trackRef.current ??= createSoundtrack(new AudioContext());
+      started = await trackRef.current.start(mode);
+    } catch {
+      // Keep the flight usable if audio is unavailable.
+    }
+    if (id !== soundRequest.current) return;
+    intent.current = started ? 'playing' : 'waiting';
+    setSound(started ? 'on' : mode === 'auto' ? 'waiting' : 'retry');
+  };
+  const pauseSound = () => {
+    soundRequest.current++;
+    intent.current = 'muted';
+    trackRef.current?.pause();
+    setSound('off');
+  };
+  const unlockSound = () => {
+    if (intent.current === 'waiting' || intent.current === 'auto') void playSound('gesture');
+  };
+  useEffect(() => {
+    void playSound('auto');
+    return () => {
+      soundRequest.current++;
+      trackRef.current?.dispose();
+      trackRef.current = null;
+    };
+  }, []);
   const guideChoiceRef = useRef<((choice: GuideChoice) => void) | null>(null);
   const guidePanelRef = useRef<HTMLElement>(null);
   const guideTurnRef = useRef(0);
@@ -1714,9 +1775,6 @@ export default function BlackHoleExperience() {
     const initialWidth = Math.max(1, Math.round(initialBounds.width));
     const initialHeight = Math.max(1, Math.round(initialBounds.height));
     const coarsePointer = window.matchMedia('(pointer: coarse)').matches;
-    const renderScale = coarsePointer ? 0.62 : initialWidth < 768 ? 0.72 : 0.88;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, renderScale));
-    renderer.setSize(initialWidth, initialHeight, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.0;
@@ -1726,10 +1784,15 @@ export default function BlackHoleExperience() {
     const geometry = new THREE.PlaneGeometry(2, 2);
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const diskNoise = createAccretionNoise();
+    const gravity = coarsePointer ? createGravityTable(renderer, geometry) : null;
     const uniforms = {
       uDiskNoise: { value: diskNoise },
+      uGravity: { value: gravity?.texture ?? null },
+      uEnergy: { value: new THREE.Vector2() },
       uResolution: { value: new THREE.Vector2(initialWidth, initialHeight) },
       uCosmicBeat: { value: 0 },
+      uCloseDetail: { value: 0 },
+      uMist: { value: 0 },
       uCometBeat: { value: 0 },
       uCometSeed: { value: Math.random() * 997 },
       uAltBeat: { value: 0 },
@@ -1749,7 +1812,11 @@ export default function BlackHoleExperience() {
       uPointerLens: { value: new THREE.Vector2() },
       uPointerPull: { value: 0 },
     };
-    const material = new THREE.ShaderMaterial({ vertexShader, fragmentShader, uniforms, depthTest: false, depthWrite: false });
+    const display = createDisplay(renderer, uniforms.uResolution.value, coarsePointer);
+    const material = new THREE.ShaderMaterial({
+      vertexShader, fragmentShader, uniforms, depthTest: false, depthWrite: false,
+      defines: gravity ? { RADIAL_GRAVITY: 1 } : {},
+    });
     scene.add(new THREE.Mesh(geometry, material));
     const cosmicGuide = createCosmicGuide();
     cosmicGuide.resize(initialWidth, initialHeight);
@@ -1760,11 +1827,12 @@ export default function BlackHoleExperience() {
     const up = uniforms.uCameraUp.value;
     const boxTurn = uniforms.uBoxTurn.value;
     const keys = new Set<string>();
-    const initialAzimuth = 0.038;
+    const initialAzimuth = ENTRY_AZIMUTH;
     const initialElevation = 0.084;
     // Frame the rim and its surrounding stars on a tall phone at first entry.
-    const framing = Math.min(3.45, Math.max(1, 1.66 * initialHeight / initialWidth));
-    const initialRadius = COSMIC_ENTRY_RADIUS * framing;
+    const entryRadius = (width: number, height: number) =>
+      COSMIC_ENTRY_RADIUS * THREE.MathUtils.clamp(1.66 * height / width, 1, 3.45);
+    let initialRadius = entryRadius(initialWidth, initialHeight);
     const cosmicMinRadius = 1.55;
     const cosmicMaxRadius = COSMIC_DETAIL_RADIUS * MATRIX_SCALE ** MATRIX_ZOOM_END;
     const alternateEntryDistance = BOX_REALM_ENTRY.distance;
@@ -1788,6 +1856,7 @@ export default function BlackHoleExperience() {
     let targetAzimuth = azimuth;
     let targetElevation = elevation;
     let targetRadius = radius;
+    let roll = 0, targetRoll = 0;
     let alternateDistance = alternateEntryDistance;
     let targetAlternateDistance = alternateDistance;
     let boxYaw = BOX_REALM_ENTRY.boxYaw;
@@ -1812,15 +1881,66 @@ export default function BlackHoleExperience() {
     let lastFrameTime = performance.now();
     let lastInteractionTime = -Infinity;
     let swayTime = 0;
+    const mistEnabled = !reducedMotion && new URLSearchParams(window.location.search).get('mist') !== 'off';
+    let mistTime = 0;
+    const outerPass = spherePassRadius(COSMIC_DETAIL_RADIUS, MATRIX_SCALE);
+    let closePass = closePassRadius(initialWidth, initialHeight);
+    let cruise = createCruise(initialRadius, outerPass, closePass);
+    let approach = false;
+    let held: FlightCommand | null = null;
+    let heldTime = 0;
+    let lastBeat: number | null = null;
     let lastLookInputTime = -Infinity;
     let nextNavigationTelemetry = 0;
     const navigationKeys = new Set(['a', 'd', 'w', 's', 'q', 'e', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'r']);
 
-    const markInteraction = () => { lastInteractionTime = performance.now(); };
+    const setApproach = (value: boolean) => {
+      if (approach === value) return;
+      approach = value;
+      setEntering(value);
+    };
+    const markInteraction = () => {
+      lastInteractionTime = performance.now();
+      setApproach(false);
+    };
+
+    const nudge = (command: FlightCommand, seconds: number) => {
+      if (command === 'out') {
+        if (realityPhase === 'cosmic') targetRadius *= Math.exp(seconds * 1.18);
+        else targetAlternateDistance *= Math.exp(seconds * 1.12);
+      } else {
+        lastLookInputTime = performance.now();
+        if (command === 'left') targetAzimuth -= seconds * PORTAL_LOOK_RATE;
+        if (command === 'right') targetAzimuth += seconds * PORTAL_LOOK_RATE;
+        if (command === 'up') targetElevation += seconds * PORTAL_PITCH_RATE;
+        if (command === 'down') targetElevation -= seconds * PORTAL_PITCH_RATE;
+      }
+    };
+    flight.current = (command, phase) => {
+      if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') return;
+      if (phase === 'end' || phase === 'tap') unlockSound();
+      if (command === 'enter') {
+        if (phase === 'end' || phase === 'tap') {
+          lastInteractionTime = performance.now();
+          setApproach(!approach);
+        }
+        return;
+      }
+      markInteraction();
+      const minTravel = command === 'out' ? 0.28 : 0.18;
+      if (phase === 'tap') nudge(command, minTravel);
+      else if (phase === 'start') {
+        held = command;
+        heldTime = 0;
+      } else if (held === command) {
+        if (phase === 'end') nudge(command, Math.max(0, minTravel - heldTime));
+        held = null;
+      }
+    };
     const updateBasis = () => {
       const physicalRadius = Math.min(radius, COSMIC_DETAIL_RADIUS);
       uniforms.uMacroZoom.value = Math.max(0, Math.log(radius / COSMIC_DETAIL_RADIUS) / Math.log(MATRIX_SCALE));
-      const diskView = (1 - THREE.MathUtils.smoothstep(uniforms.uMacroZoom.value, 0, 0.55))
+      const diskView = (1 - THREE.MathUtils.smoothstep(uniforms.uMacroZoom.value, 0.82, 1.35))
         * (1 - THREE.MathUtils.smoothstep(realityMix, 0, 0.30));
       const sway = Math.sin(swayTime * 0.31) * diskView;
       const lift = Math.sin(swayTime * 0.43) * diskView;
@@ -1834,14 +1954,17 @@ export default function BlackHoleExperience() {
       forward.copy(position).multiplyScalar(-1).normalize();
       right.set(Math.cos(azimuth), 0, -Math.sin(azimuth)).normalize();
       up.crossVectors(right, forward).normalize();
-      const bank = -0.18 * diskView + sway * 0.014;
+      const bank = roll + sway * 0.014 - 0.18
+        * (1 - THREE.MathUtils.smoothstep(realityMix, 0, 0.30))
+        * (1 - THREE.MathUtils.smoothstep(uniforms.uMacroZoom.value, 1.5, 2.5));
       up.multiplyScalar(Math.cos(bank)).addScaledVector(right, -Math.sin(bank));
       right.crossVectors(forward, up).normalize();
-      position.addScaledVector(right, sway * physicalRadius * 0.0045);
+      position.addScaledVector(right, sway * 0.0045 * physicalRadius);
       position.addScaledVector(up, lift * physicalRadius * 0.003);
     };
 
     const applyAlternateEntryPose = () => {
+      roll = targetRoll = 0;
       azimuth = targetAzimuth = BOX_REALM_ENTRY.azimuth;
       elevation = targetElevation = BOX_REALM_ENTRY.elevation;
       alternateDistance = targetAlternateDistance = alternateEntryDistance;
@@ -1874,8 +1997,10 @@ export default function BlackHoleExperience() {
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       if (event.cancelable) event.preventDefault();
       dragging = true;
+      canvas.classList.add('pointer-orbit');
       canvas.focus({ preventScroll: true });
-      markInteraction();
+      // A tap to unlock sound should not put the automatic ride on hold.
+      if (approach) markInteraction();
       lastPointerX = event.clientX;
       lastPointerY = event.clientY;
       if (event.pointerType === 'touch') {
@@ -1988,10 +2113,10 @@ export default function BlackHoleExperience() {
       } catch {
         // The browser may have already released the pointer.
       }
-      markInteraction();
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
+      canvas.classList.remove('pointer-orbit');
       const target = event.target as HTMLElement | null;
       if (realityPhase === 'guide') {
         if (target?.matches('input, textarea, select')) return;
@@ -2003,20 +2128,31 @@ export default function BlackHoleExperience() {
         return;
       }
       if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') return;
-      if (target?.closest('a, button, input, textarea, select, [contenteditable="true"]')) return;
+      if (target?.closest('a, input, textarea, select, [contenteditable="true"]')) return;
+      if (target?.closest('button') && !target.closest('.crystal-egg, .sound-control')) return;
       if (event.altKey || event.ctrlKey || event.metaKey) return;
       const key = event.key.toLowerCase();
       // A held key from the previous realm must be released before it can
       // move the next one. Fresh presses still work normally.
       if (event.repeat && !keys.has(key)) return;
+      if (key === 'escape') {
+        markInteraction();
+        held = null;
+        return;
+      }
       if (!navigationKeys.has(key) && key !== 'shift') return;
       if (key.startsWith('arrow')) event.preventDefault();
       keys.add(key);
-      if (navigationKeys.has(key)) markInteraction();
+      if (navigationKeys.has(key)) {
+        markInteraction();
+        unlockSound();
+      }
       if (key === 'r' && (realityPhase === 'cosmic' || realityPhase === 'alternate')) {
         if (realityPhase === 'alternate') {
           applyAlternateEntryPose();
         } else {
+          cruise.interrupt();
+          targetRoll = 0;
           targetAzimuth = initialAzimuth;
           targetElevation = initialElevation;
           targetRadius = initialRadius;
@@ -2042,6 +2178,8 @@ export default function BlackHoleExperience() {
       else targetAlternateDistance *= Math.exp(travel);
     };
     const onBlur = () => {
+      setApproach(false);
+      held = null;
       clearHover();
       guideSteerRef.current = 0;
       guideDragRef.current = null;
@@ -2069,6 +2207,7 @@ export default function BlackHoleExperience() {
       } else {
         realityPhase = 'cosmic';
         realityMix = 0;
+        roll = targetRoll = 0;
         azimuth = targetAzimuth = initialAzimuth;
         elevation = targetElevation = initialElevation;
         alternateDistance = targetAlternateDistance = alternateEntryDistance;
@@ -2089,16 +2228,34 @@ export default function BlackHoleExperience() {
       canvasBounds = bounds;
       const width = Math.max(1, Math.round(bounds.width));
       const height = Math.max(1, Math.round(bounds.height));
-      const scale = coarsePointer ? 0.62 : width < 768 ? 0.72 : 0.88;
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, scale));
-      renderer.setSize(width, height, false);
-      uniforms.uResolution.value.set(width, height);
+      const newRadius = entryRadius(width, height);
+      const newClose = closePassRadius(width, height);
+      if (newRadius !== initialRadius || newClose !== closePass) {
+        // Preserve the relative zoom when the viewport changes shape.
+        if (realityPhase === 'cosmic' && radius <= COSMIC_DETAIL_RADIUS && targetRadius <= COSMIC_DETAIL_RADIUS) {
+          const resizeRadius = (r: number) => {
+            if (r < closePass) return Math.max(cosmicMinRadius, r * newClose / closePass);
+            const fraction = THREE.MathUtils.inverseLerp(closePass, initialRadius, r);
+            return Math.min(COSMIC_DETAIL_RADIUS, THREE.MathUtils.lerp(newClose, newRadius, fraction));
+          };
+          radius = resizeRadius(radius);
+          targetRadius = resizeRadius(targetRadius);
+        }
+        initialRadius = newRadius;
+        closePass = newClose;
+        cruise = createCruise(initialRadius, outerPass, closePass);
+      }
+      display.resize(width, height);
       cosmicGuide.resize(width, height);
     };
     const onVisibility = () => {
       visible = !document.hidden;
       if (!visible) onBlur();
-      if (visible) markInteraction();
+      if (visible) {
+        lastFrameTime = performance.now();
+        display.reset();
+        markInteraction();
+      }
     };
     const restorePortalAfterExit = () => {
       onBlur();
@@ -2149,15 +2306,16 @@ export default function BlackHoleExperience() {
     const render = (now: number) => {
       if (destinationRequested) return;
       frame = window.requestAnimationFrame(render);
-      const delta = Math.min((now - lastFrameTime) / 1000, 0.04);
+      const delta = THREE.MathUtils.clamp((now - lastFrameTime) / 1000, 0, 0.06);
       lastFrameTime = now;
       if (!visible) return;
+      display.measure(now);
       const hoverEnabled = realityPhase === 'cosmic' && !dragging && uniforms.uMacroZoom.value < 0.001;
       const hoverEase = 1.0 - Math.exp(-6.0 * delta);
       uniforms.uPointerPull.value += ((hoverEnabled ? hoverPull : 0) - uniforms.uPointerPull.value) * hoverEase;
       uniforms.uPointerLens.value.lerp(hoverPoint, hoverEase);
 
-      const navigationActive = keys.has('a') || keys.has('d') || keys.has('w') || keys.has('s')
+      const navigationActive = approach || held !== null || keys.has('a') || keys.has('d') || keys.has('w') || keys.has('s')
         || keys.has('q') || keys.has('e') || keys.has('arrowleft') || keys.has('arrowright')
         || keys.has('arrowup') || keys.has('arrowdown') || keys.has('r');
       const stableReality = realityPhase === 'cosmic' || realityPhase === 'alternate';
@@ -2167,17 +2325,53 @@ export default function BlackHoleExperience() {
         guideTurnRef.current += ((Number(right) - Number(left)) + guideSteerRef.current) * delta * 1.1;
       }
       const idle = stableReality && !reducedMotion && !dragging && !navigationActive && now - lastInteractionTime > 1200;
-      if (idle && realityPhase === 'cosmic' && radius <= COSMIC_DETAIL_RADIUS) {
+      if (idle && realityPhase === 'cosmic' && radius <= outerPass + 0.01) {
         // Pause in place as soon as a gesture begins. Ease back into the sway
         // around the visitor's chosen angle without moving their orbit target.
         swayTime += delta * THREE.MathUtils.smoothstep(now - lastInteractionTime, 1200, 2200);
       }
+      const music = reducedMotion ? null : trackRef.current?.sample();
+      const follow = (value: number, target: number, rate: number) =>
+        value + (target - value) * (1 - Math.exp(-delta * rate));
+      const energy = uniforms.uEnergy.value;
+      energy.x = follow(energy.x, (music?.bass ?? 0) * 0.32, 1.8);
+      energy.y = follow(energy.y, (music?.air ?? 0) * 0.28, 2.7);
+
+      // Automatic flight only spends playing time. Without music the old
+      // small, slow sway is the only camera animation. Manual navigation can
+      // still cross the portal or travel beyond the first generation.
+      if (music?.cruising && idle && realityPhase === 'cosmic'
+        && targetRadius <= outerPass + 0.01 && targetRadius >= closePass - 0.001) {
+        const pose = cruise.advance(music.beat, targetRadius, targetElevation, targetRoll);
+        targetRoll = pose.roll;
+        targetAzimuth += pose.yaw;
+        targetElevation = pose.elevation;
+        targetRadius = pose.radius;
+      } else {
+        cruise.interrupt();
+        // A pause holds the view. Steering gently hands back a level camera.
+        if (dragging || navigationActive) targetRoll = 0;
+      }
       const cosmicBpm = idle ? idleBpm : activeBpm;
-      uniforms.uCometBeat.value = reducedMotion ? 0
-        : uniforms.uCometBeat.value + delta * (ANIMATION_BPM / 60);
-      uniforms.uCosmicBeat.value += delta * (cosmicBpm / 60) * uniforms.uMotion.value;
+      const beatStep = music && lastBeat !== null
+        ? THREE.MathUtils.clamp(music.beat - lastBeat, 0, 0.2)
+        : delta * (music ? TRACK_BPM : cosmicBpm) / 60;
+      lastBeat = music?.beat ?? null;
+      uniforms.uCometBeat.value += (music ? beatStep : delta * ANIMATION_BPM / 60) * uniforms.uMotion.value;
+      uniforms.uCosmicBeat.value += beatStep * uniforms.uMotion.value;
       uniforms.uAltBeat.value += delta * (ANIMATION_BPM / 120) * uniforms.uMotion.value;
 
+      if (held && !stableReality) held = null;
+      if (held && stableReality) {
+        heldTime += delta;
+        nudge(held, delta);
+      }
+      if (approach && stableReality) {
+        const elapsed = Math.max(0, (now - lastInteractionTime) / 1000);
+        const travel = delta * (0.32 + 0.68 * THREE.MathUtils.smoothstep(elapsed, 0, 0.9));
+        if (realityPhase === 'cosmic') targetRadius *= Math.exp(-travel * 0.84);
+        else targetAlternateDistance *= Math.exp(-travel * 0.97);
+      }
       const boost = keys.has('shift') ? 2.15 : 1;
       if (stableReality) {
         if (keys.has('a') || keys.has('arrowleft')) targetAzimuth -= delta * PORTAL_LOOK_RATE * boost;
@@ -2211,6 +2405,9 @@ export default function BlackHoleExperience() {
         Math.sin(targetElevation - elevation),
         Math.cos(targetElevation - elevation),
       );
+      const rollDelta = Math.atan2(Math.sin(targetRoll - roll), Math.cos(targetRoll - roll));
+      roll += THREE.MathUtils.clamp(rollDelta * orbitEase, -delta * 0.82, delta * 0.82);
+      roll = Math.atan2(Math.sin(roll), Math.cos(roll));
       azimuth += angleDelta * orbitEase;
       elevation += elevationDelta * orbitEase;
       azimuth = Math.atan2(Math.sin(azimuth), Math.cos(azimuth));
@@ -2295,6 +2492,7 @@ export default function BlackHoleExperience() {
         && targetAlternateDistance <= alternateCrossDistance + 0.001
         && alternateDistance <= alternateCrossDistance + 0.018) {
         realityPhase = 'returning';
+        if (trackRef.current) pauseSound();
         suppressZoomUntilKeyUp = true;
         exitFrameReady = false;
         destinationRequested = false;
@@ -2340,6 +2538,19 @@ export default function BlackHoleExperience() {
         }
       }
 
+      // Use the same framing on portrait and landscape screens. A held
+      // zoom gets one shimmer and must pull back before it can play again.
+      // On ultrawide monitors the hot band fills the frame well before
+      // the closest approach. Start bringing out its texture on the way in.
+      const detailDistance = radius / Math.max(closePass, initialRadius * 0.25);
+      uniforms.uCloseDetail.value = 1 - THREE.MathUtils.smoothstep(detailDistance, 1.95, 2.90);
+      if (mistEnabled) {
+        if (detailDistance > 2.44) mistTime = 0;
+        if (detailDistance < 2.28) mistTime += delta;
+        uniforms.uMist.value = (1 - THREE.MathUtils.smoothstep(detailDistance, 1.80, 2.28))
+          * (1 - THREE.MathUtils.smoothstep(mistTime, 8.0, 9.2))
+          * (1 - THREE.MathUtils.smoothstep(realityMix, 0, 0.15));
+      }
       uniforms.uRealityMix.value = realityMix;
       uniforms.uPortalReturning.value = Number(realityPhase === 'returning');
       uniforms.uAltDistance.value = alternateDistance;
@@ -2349,7 +2560,11 @@ export default function BlackHoleExperience() {
         canvas.dataset.realmDistance = alternateDistance.toFixed(2);
         canvas.dataset.realmAzimuth = azimuth.toFixed(4);
         canvas.dataset.realmElevation = elevation.toFixed(4);
+        canvas.dataset.realmRoll = roll.toFixed(4);
         nextNavigationTelemetry = now + 125;
+      }
+      if (realityMix < 0.5 && uniforms.uMacroZoom.value < 1.1) {
+        gravity?.update(position.length(), camera);
       }
       renderer.render(scene, camera);
       // Let the fully lit frame reach the browser before requesting navigation.
@@ -2390,9 +2605,11 @@ export default function BlackHoleExperience() {
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisibility);
       resizeObserver.disconnect();
+      flight.current = null;
       guideChoiceRef.current = null;
       guideSteerRef.current = 0;
       cosmicGuide.dispose();
+      gravity?.dispose();
       diskNoise.dispose();
       material.dispose();
       geometry.dispose();
@@ -2405,6 +2622,10 @@ export default function BlackHoleExperience() {
       <canvas
         ref={canvasRef}
         className="space-canvas"
+        onPointerUp={event => { if (event.pointerType === 'mouse') unlockSound(); }}
+        onClick={unlockSound}
+        onTouchEnd={unlockSound}
+        onBlur={event => event.currentTarget.classList.remove('pointer-orbit')}
         tabIndex={ascensionActive || !supported ? -1 : 0}
         aria-label={ascensionActive ? 'A white cloud realm with a golden pyramid and your luminous toroidal energy field in the foreground' : alternateRealityActive
           ? 'Interactive chrome portal realm floating above an ocean with a solid-black sphere'
@@ -2414,10 +2635,27 @@ export default function BlackHoleExperience() {
         style={ascensionActive ? { pointerEvents: 'none' } : undefined}
       />
 
-      <a className="main-site-link" href={ORIGINAL_QUA_SITE_URL}>
-        <img src="/qua-wordmark.svg" alt="QUA" width="572" height="234" />
-        <span>Main site <span aria-hidden="true">↗</span></span>
-      </a>
+      <div className="qua-signature">
+        <a className="main-site-link" href={ORIGINAL_QUA_SITE_URL} aria-label="QUA main site" title="QUA main site">
+          <VerticalQua />
+          <span className="main-site-caption">Main site ↗</span>
+        </a>
+        {supported && (
+          <button className="sound-control" type="button"
+            aria-pressed={sound === 'on'}
+            aria-label={sound === 'on' ? 'Pause music' : 'Play music'}
+            onClick={() => sound === 'on' ? pauseSound() : void playSound('button')}>
+            <svg width="20" height="18" viewBox="0 0 22 18" fill="none" aria-hidden="true">
+              {[6, 12, 16, 9, 4].map((height, i) => (
+                <path key={i} d={`M${2 + i * 4.5} ${9 - height / 2}v${height}`} />
+              ))}
+            </svg>
+            {sound === 'retry' ? 'Retry' : sound === 'waiting' ? 'Sound' : sound === 'on' ? 'On' : 'Off'}
+          </button>
+        )}
+      </div>
+      {supported && !ascensionActive &&
+        <CrystalEgg entering={entering} steer={(command, phase) => flight.current?.(command, phase)} />}
 
       {!supported && <div className="fallback" role="alert">This browser cannot render the live space.</div>}
 

@@ -163,38 +163,8 @@ body {
 }
 
 .space-canvas:active { cursor: grabbing; }
-.space-canvas:focus-visible { outline: 1px solid rgba(247, 222, 193, .68); outline-offset: -5px; }
+.space-canvas:not(.pointer-orbit):focus-visible { outline: 1px solid rgba(247, 222, 193, .68); outline-offset: -5px; }
 
-.main-site-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: #e2d7ca;
-  text-decoration: none;
-  font: 500 12px/1.3 var(--qua-font);
-  letter-spacing: .035em;
-  text-shadow: 0 1px 8px #000;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-.main-site-link {
-  position: absolute;
-  z-index: 5;
-  top: calc(clamp(12px, 2.8vw, 28px) + env(safe-area-inset-top));
-  left: calc(clamp(20px, 3.5vw, 48px) + env(safe-area-inset-left));
-  gap: 18px;
-}
-.main-site-link img { width: clamp(50px, 5vw, 67px); height: auto; }
-.main-site-link > span { opacity: .82; }
-.main-site-link:hover > span { opacity: 1; }
-.main-site-link:focus-visible {
-  outline: 2px solid #f1ccaf;
-  outline-offset: 4px;
-}
 .orbit-hints {
   position: absolute;
   z-index: 2;
@@ -214,7 +184,7 @@ body {
 }
 .orbit-hints p { margin: 0; }
 .orbit-hint-touch, #keyboard-controls { display: none; }
-.space-canvas:focus-visible ~ .orbit-hints #keyboard-controls { display: block; }
+.space-canvas:not(.pointer-orbit):focus-visible ~ .orbit-hints #keyboard-controls { display: block; }
 @media (pointer: coarse) {
   .orbit-hint-desktop { display: none; }
   .orbit-hint-touch { display: inline; }
@@ -243,5 +213,118 @@ body {
   border: 0;
 }
 
-.experience-shell--cloud .main-site-link { color: #483c4d; text-shadow: 0 1px 8px white; }
-.experience-shell--cloud .main-site-link img { filter: brightness(.25); }
+.qua-signature {
+  --spire: clamp(148px, 23vh, 238px);
+  min-width: 68px;
+  position: absolute;
+  top: calc(clamp(12px, 2.8vh, 32px) + env(safe-area-inset-top));
+  left: calc(clamp(16px, 3vw, 48px) + env(safe-area-inset-left));
+  z-index: 5;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  color: #ffe3c4;
+  text-shadow: 0 1px 6px black;
+}
+.main-site-link, .sound-control {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  cursor: pointer;
+  background: transparent;
+  text-decoration: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  -webkit-tap-highlight-color: transparent;
+  font: 500 12px/1.2 var(--qua-font);
+  min-width: 44px;
+  min-height: 44px;
+}
+.main-site-link { position: relative; }
+.qua-spire { display: block; height: var(--spire); width: auto; filter: drop-shadow(0 1px 3px #080312d9) drop-shadow(0 0 4px #ff633143); }
+.main-site-caption {
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 31%;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .4s;
+}
+.main-site-link:hover .main-site-caption, .main-site-link:focus-visible .main-site-caption { opacity: 1; }
+.main-site-link:focus-visible, .sound-control:focus-visible { outline: 1px solid #ffce99; outline-offset: 3px; }
+.sound-control { gap: 7px; letter-spacing: .035em; filter: drop-shadow(0 1px 2px #09000b); }
+.sound-control path { stroke: #ffb57e; stroke-width: 1.55; stroke-linecap: round; transform-origin: center; transition: transform .65s; }
+.sound-control[aria-pressed="false"] path { transform: scaleY(.42); }
+.experience-shell--cloud .qua-signature { color: #483c4d; text-shadow: none; }
+.experience-shell--cloud .qua-spire { filter: brightness(.65); }
+.experience-shell--cloud .sound-control path { stroke: currentColor; }
+.crystal-egg {
+  --size: clamp(140px, 16.6vh, 162px);
+  position: absolute;
+  width: var(--size);
+  aspect-ratio: 148 / 192;
+  z-index: 5;
+  bottom: calc(clamp(18px, 3.7vh, 46px) + env(safe-area-inset-bottom));
+  right: calc(clamp(20px, 3.5vw, 48px) + env(safe-area-inset-right));
+  color: #fff3df;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  pointer-events: none;
+}
+.egg-glass { width: 100%; height: 100%; filter: drop-shadow(0 0 11px #8748da42); }
+.crystal-egg button {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  min-height: 42px;
+  height: 24%;
+  width: 32%;
+  left: 34%;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  border: 0;
+  border-radius: 32%;
+  color: inherit;
+  background: none;
+  padding: 0;
+  font: 500 clamp(12px, 1.04vw, 15px)/1 var(--qua-font);
+  letter-spacing: .035em;
+  text-shadow: 0 0 6px #100521, 0 1px 4px black;
+  transition: color .22s, box-shadow .25s;
+}
+.crystal-egg .egg-enter, .crystal-egg .egg-out { width: 40%; left: 30%; }
+.crystal-egg .egg-enter { top: 29%; font-weight: 650; color: #ffddb4; }
+.crystal-egg .egg-out { top: 53%; font-size: 12px; color: #ffe7f1; }
+.egg-up { top: 5%; }
+.crystal-egg .egg-down { top: 77%; }
+.crystal-egg .egg-left, .crystal-egg .egg-right { top: 31%; width: 30%; }
+.crystal-egg .egg-left { left: 0; }
+.crystal-egg .egg-right { left: 70%; }
+.egg-up svg { transform: translateY(3px); }
+.egg-left svg { transform: translateX(6px) rotate(-90deg); }
+.egg-right svg { transform: translateX(-6px) rotate(90deg); }
+.egg-down svg { transform: translateY(-5px) rotate(180deg); }
+.crystal-egg button:focus-visible { outline: 1px solid #ffebb9; }
+.crystal-egg button:active { color: white; box-shadow: inset 0 0 20px #fa8c9f68, 0 0 18px #ffb3743d; }
+@media (hover: hover) {
+  .crystal-egg button:hover { color: #ffcf8b; box-shadow: 0 0 20px #c591f847; }
+  .main-site-link:hover .qua-spire { filter: drop-shadow(0 0 5px #ff843998); }
+}
+@media (max-width: 600px) {
+  .qua-signature { min-width: 60px; --spire: clamp(112px, 17dvh, 158px); left: calc(13px + env(safe-area-inset-left)); gap: 0; }
+  .sound-control { font-size: 11px; gap: 5px; }
+  .crystal-egg { --size: 136px; right: calc(9px + env(safe-area-inset-right)); bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .orbit-hints { max-width: calc(100% - 180px); }
+}
+@media (max-height: 540px) {
+  .qua-signature { --spire: 105px; gap: 0; top: calc(8px + env(safe-area-inset-top)); }
+  .crystal-egg { --size: 132px; right: calc(10px + env(safe-area-inset-right)); bottom: calc(6px + env(safe-area-inset-bottom)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sound-control path, .main-site-caption, .crystal-egg button { transition: none; }
+}

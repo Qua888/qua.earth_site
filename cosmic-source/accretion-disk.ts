@@ -91,6 +91,41 @@ export const accretionShader = /* glsl */ `
     float alpha = smoothstep(0.0, 0.94, heat);
     // Let the cooler, more transparent gas carry color before it dissolves.
     alpha += (1.0 - alpha) * 0.21 * smoothstep(0.0, 0.28, heat);
-    return vec4(accretionColor(heat) * alpha, alpha);
+    vec3 color = accretionColor(heat);
+    if (uCloseDetail > 0.0) {
+      // Preserve variation across the hot band. The old palette reached
+      // its final white swatch long before the brightest gas strands.
+      vec2 fibers = vec2(uv.x * 6.0 - drift * 1.35, inward * 14.0 + gas.y * 0.26);
+      float detail = textureGrad(uDiskNoise, fibers, dx * vec2(6.0, 14.0), dy * vec2(6.0, 14.0)).r;
+      float filament = dot(gas, vec4(0.11, -0.10, 0.075, 0.06)) + (detail - 0.5) * 0.32;
+      float temp = (0.80 * inward + 0.21 * length(gas) + filament) * falloff;
+      vec3 closeColor = mix(vec3(0.23, 0.025, 1.85), vec3(1.45, 0.016, 1.05), smoothstep(0.25, 0.65, temp));
+      closeColor = mix(closeColor, vec3(3.4, 0.06, 0.26), smoothstep(0.58, 0.80, temp));
+      closeColor = mix(closeColor, vec3(4.6, 0.97, 0.06), smoothstep(0.76, 0.93, temp));
+      closeColor = mix(closeColor, vec3(5.8, 4.4, 3.8), smoothstep(0.89, 1.05, temp));
+      // The shimmer belongs to the orbiting gas. Use its own distorted
+      // coordinates and opacity so the black aperture stays untouched.
+      if (uMist > 0.0) {
+        // As the lens fills the screen, carry the blue and green up to
+        // the gold rim. The innermost strand keeps its original heat.
+        float nearPass = 1.0 - smoothstep(2.15, 5.60, eyeDistance);
+        float phase = uv.x * 12.566371 - uCosmicBeat * 0.17;
+        float fold = inward + 0.022 * gas.x + 0.014 * gas.y + 0.016 * sin(phase);
+        float band = fold - nearPass * 0.066;
+        float outer = smoothstep(0.06, 0.29, inward) * (1.0 - smoothstep(0.77, 0.905, band));
+        float cloud = smoothstep(-0.39, 0.39, 0.66 * gas.x - 0.46 * gas.y + 0.32 * gas.z + 0.38 * (detail - 0.5));
+        float glint = smoothstep(0.37, 0.74, detail) * (0.5 + 0.5 * sin(fold * 96.0 - uCosmicBeat * 1.4));
+        float wave = sin(band * 23.0 + phase + 0.85 * gas.z + 1.45 * gas.x)
+                   + 0.54 * sin(band * 45.0 - phase + gas.y + uCosmicBeat * 0.16);
+        float crest = smoothstep(-0.50, 0.87, wave + 0.46 * gas.y);
+        vec3 cool = mix(vec3(0.04, 0.24, 2.85), vec3(0.016, 1.96, 0.64), crest);
+        cool *= 0.30 + 0.92 * cloud + 1.2 * glint;
+        float amount = uMist * outer * (0.52 + 0.48 * cloud);
+        vec3 glow = mix(sqrt(closeColor), sqrt(cool), amount);
+        closeColor = glow * glow;
+      }
+      color = mix(color, closeColor, uCloseDetail);
+    }
+    return vec4(color * alpha, alpha);
   }
 `;
