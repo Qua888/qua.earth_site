@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {portalRideDistance, softenPortalTurn, createPortalGuidance, advancePortalGuidance, PORTAL_LOOK_RATE, PORTAL_PITCH_RATE, PORTAL_FORWARD_LOG_RATE} from './portal-guidance.ts';
+import {redDistance, RED_SECONDS, INNER_RADIUS} from './red-ride.ts';
+import {softenPortalTurn, createPortalGuidance, advancePortalGuidance, PORTAL_LOOK_RATE, PORTAL_PITCH_RATE, PORTAL_FORWARD_LOG_RATE} from './portal-guidance.ts';
 
 const close = (actual, expected, epsilon = 1e-10) => assert.ok(Math.abs(actual - expected) < epsilon, `${actual} differs from ${expected}`);
 const state = createPortalGuidance(3600);
@@ -178,20 +179,20 @@ const rideEntry = tidal(7.4);
 for (const fps of [24, 60, 120]) {
   const path = createPortalGuidance(rideEntry, outerProfile);
   let distance = rideEntry, sweep = 0, rise = 0;
-  for (let frame = 1; distance > 1.100001; frame++) {
-    const beats = frame / fps * 116 / 60;
-    const next = portalRideDistance(rideEntry, 1.1, beats);
-    assert(next < distance && next >= 1.1);
+  for (let frame = 1; frame <= Math.ceil(RED_SECONDS*fps); frame++) {
+    const progress = frame / (RED_SECONDS*fps);
+    const next = redDistance(rideEntry, 0, progress);
+    assert(next < distance && next >= INNER_RADIUS);
+    assert.equal(next === INNER_RADIUS, progress >= 1);
     const turn = advancePortalGuidance(path, distance, next);
     softenPortalTurn(turn);
     assert(Math.abs(turn.yaw) * fps < .21);
     sweep += turn.yaw;
     rise += turn.pitch;
     distance = next;
-    if (distance <= 1.100001) assert(Math.abs(beats - 32) <= 2 / fps);
   }
   assert(sweep < -3 && sweep > -3.3 && rise > 0 && rise < 1);
 }
-close(portalRideDistance(180, 1.1, 0, rideEntry), 180);
-close(portalRideDistance(180, 1.1, 2, rideEntry) / 180,
-  portalRideDistance(rideEntry, 1.1, 2) / rideEntry);
+close(redDistance(180,.6,.6),180);
+assert(redDistance(180,.6,.99)>INNER_RADIUS);
+close(redDistance(180,.6,1),INNER_RADIUS);

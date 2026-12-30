@@ -2,4 +2,5 @@ import { createRoot } from 'react-dom/client';
 import BlackHoleExperience from './BlackHoleExperience';
 import './globals.css';
 
-createRoot(document.getElementById('root')!).render(<BlackHoleExperience />);
+const root = createRoot(document.getElementById('root')!);
+root.render(<BlackHoleExperience release={() => root.unmount()} />);

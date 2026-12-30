@@ -1,3 +1,5 @@
+import {RED_SECONDS} from './red-ride';
+const redUrl = new URL('./red-squares.mp3', import.meta.url).href;
 // Stream the uploaded mix to avoid keeping a full stereo decode on phones.
 export const TRACK_BPM = 116;
 const INTRO = 3.33;
@@ -34,6 +36,31 @@ export function createSoundtrack(context: AudioContext) {
   let request = 0;
   let previousTime = 0;
   let cycles = 0;
+  let red = false, moving = false, ended = false;
+  let position = 0, stalled = 0;
+  let fallback = false;
+  const duration = () => Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : RED_SECONDS;
+
+  function runRed() {
+    if (!moving || ended || !wanted) return;
+    const id = ++request;
+    if (audio.error) audio.load();
+    if (Math.abs(audio.currentTime - position * duration()) > .045)
+      audio.currentTime = position * duration();
+    fallback = false;
+    stalled = 0;
+    if (source) void context.resume().catch(() => {});
+    void audio.play().catch(() => {
+      if (id === request) fallback = true;
+    });
+  }
+
+  function holdRed() {
+    if (!red) return;
+    moving = false;
+    request++;
+    audio.pause();
+  }
 
   // A half-cosine eases both ends. Short ramps can be interrupted at any
   // time without an abrupt jump if the listener toggles mid-fade.
@@ -49,7 +76,7 @@ export function createSoundtrack(context: AudioContext) {
   // The loop envelope and listener volume are independent. Re-anchor the
   // loop to media time on a seek, a native loop or a buffering interruption.
   function scheduleLoop() {
-    if (nativeIntro || !Number.isFinite(audio.duration)) return;
+    if (red || nativeIntro || !Number.isFinite(audio.duration)) return;
     const now = context.currentTime;
     const time = audio.currentTime;
     const remaining = Math.max(0, audio.duration - time);
@@ -87,10 +114,61 @@ export function createSoundtrack(context: AudioContext) {
 
   return {
     enableAnalysis,
+    enterRed() {
+      if (red) return;
+      red = true;
+      request++;
+      window.clearTimeout(pauseTimer);
+      audio.pause();
+      audio.loop = false;
+      audio.src = redUrl;
+      // Reuse the gesture-authorized element, especially on iPhone.
+      envelope.gain.cancelScheduledValues(0);
+      envelope.gain.value = 1;
+      volume.gain.cancelScheduledValues(0);
+      volume.gain.value = wanted ? 1 : 0;
+      audio.load();
+    },
+    resumeRed(at: number) {
+      position = at;
+      moving = true;
+      ended = false;
+      runRed();
+    },
+    holdRed,
+    redProgress(dt: number) {
+      if (!moving) return position;
+      if (wanted && !fallback) {
+        if (audio.ended) return position = 1;
+        const measured = audio.currentTime / duration();
+        if (measured > position) {
+          stalled = 0;
+          position = Math.min(.999999, measured);
+        } else stalled += dt;
+        if (stalled < 5 && !audio.error) return position;
+        // A broken download must never trap the visitor in the portal.
+        fallback = true;
+        request++;
+        audio.pause();
+      }
+      return position = Math.min(1, position + dt / RED_SECONDS);
+    },
+    finishRed() {
+      holdRed();
+      ended = true;
+      wanted = false;
+    },
     async start(mode: 'auto' | 'gesture' | 'button' | 'touch') {
       const id = ++request;
       wanted = true;
       window.clearTimeout(pauseTimer);
+      if (red) {
+        if (ended) return false;
+        if (!source) enableAnalysis();
+        if (source) fade(volume.gain, 1, TOGGLE);
+        runRed();
+        return true;
+      }
       let timeout: number | undefined;
       try {
         if (audio.error) audio.load();
@@ -128,6 +206,13 @@ export function createSoundtrack(context: AudioContext) {
       if (!wanted) return;
       wanted = false;
       request++;
+      if (red) {
+        // Keep the camera clock running while the listener fades out.
+        if (!source) { audio.pause(); return; }
+        fade(volume.gain, 0, TOGGLE);
+        pauseTimer = window.setTimeout(() => audio.pause(), TOGGLE*1000 + 30);
+        return;
+      }
       if (!source) {
         // The sound button itself can authorize the graph for a soft stop.
         volume.gain.value = 1;
@@ -154,6 +239,15 @@ export function createSoundtrack(context: AudioContext) {
         bass: source ? band(25, 145, -48, 34) : 0,
         air: source ? band(4200, 11500, -71, 33) : 0,
       };
+    },
+    detach() {
+      request++;
+      window.clearTimeout(pauseTimer);
+      audio.onplaying = audio.onseeked = audio.ondurationchange = null;
+      audio.pause();
+      source?.disconnect();
+      spectrum.disconnect();
+      return {audio, context, source};
     },
     dispose() {
       request++;

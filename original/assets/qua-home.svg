@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="qua-spire" viewBox="0 0 268 916" aria-hidden="true">
+      <defs>
+        <linearGradient id="qua-ink" x1="0" x2="0" y1="0" y2="1">
+          <stop stop-color="#ffe5ac"/>
+          <stop offset=".46" stop-color="#ffc781"/>
+          <stop offset=".77" stop-color="#d87559"/>
+          <stop offset="1" stop-color="#8c3357"/>
+        </linearGradient>
+        <linearGradient id="spire-gold" x1="0" x2="0" y1="0" y2="1">
+          <stop stop-color="#90355c"/><stop offset=".18" stop-color="#fff3c8"/>
+          <stop offset=".42" stop-color="#ffc270"/><stop offset=".7" stop-color="#f49365"/>
+          <stop offset=".9" stop-color="#df6c67"/><stop offset="1" stop-color="#79284c"/>
+        </linearGradient>
+        <linearGradient id="silk" x2="1" y2=".18">
+          <stop stop-color="#9c3f51"/><stop offset=".29" stop-color="#ffc15b"/>
+          <stop offset=".48" stop-color="#fff0ad"/><stop offset=".79" stop-color="#ffc270"/>
+          <stop offset="1" stop-color="#b34852"/>
+        </linearGradient>
+        </defs>
+  <!-- Ink strokes, open counters, tapered ends -->
+  <g fill="url(#qua-ink)" stroke="#772340" stroke-width="3.8" stroke-linejoin="round" fill-rule="evenodd">
+    <path d="M134 5Q136 117 167 123Q216 138 256 95Q221 150 224 183L225 251Q225 292 255 293Q191 298 179 355Q173 300 137 302H86Q40 302 12 323Q46 289 44 243L43 164Q44 135 12 140Q43 116 86 123Q129 131 134 5Z
+      M134 148A65 65 0 1 0 134 278A65 65 0 1 0 134 148Z"/>
+    <path d="M21 386Q65 367 83 320Q74 364 92 376L91 462C91 534 177 519 177 460L177 378Q218 381 245 338Q219 385 220 424L219 499Q217 537 247 547Q145 539 134 604Q128 548 51 551L18 567Q49 541 49 500L49 398Q48 378 21 386Z"/>
+    <path d="M134 577C167 652 201 771 261 766Q220 794 152 779Q138 815 134 912Q130 808 116 779Q43 797 8 766C63 780 106 646 134 577Z
+      M126 713A28 28 0 1 1 142 713L134 800Z"/>
+  </g>
+  <g stroke="url(#silk)" fill="none" stroke-width="4">
+    <path d="M134 26C281 132 11 77 23 215C28 310 251 304 243 417C235 521 30 503 25 631C18 750 253 712 134 872"/>
+    <path d="M134 17C110 161 186 101 218 112M69 330Q160 305 172 363M63 383L63 503Q62 532 91 532H165Q204 532 204 485V405M69 738Q111 676 134 610Q161 686 204 745M38 756Q79 771 113 754M156 754Q203 768 231 756"/>
+    <path d="M132 36C227 137 4 93 10 208Q10 267 84 290M227 355Q299 464 128 524T20 662M207 728Q245 772 155 833" opacity=".6"/>
+  </g>
+  <path fill="#ffe9ab" d="M132 112Q103 137 43 136Q116 128 132 71ZM68 378Q88 345 103 342L86 374ZM119 732L134 862L149 732L134 779Z"/>
+</svg>

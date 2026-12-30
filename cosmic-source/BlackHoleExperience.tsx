@@ -1,7 +1,9 @@
 'use client';
+import { openHome } from './home-transition';
 
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { INNER_RADIUS, RED_SECONDS, redDistance } from './red-ride';
 import { openingSwipe } from './opening-swipe';
 import { FullscreenControl } from './FullscreenControl';
 import { createSoundtrack, TRACK_BPM } from './soundtrack';
@@ -13,7 +15,7 @@ import { createGravityTable, gravityShader } from './gravity';
 import { accretionShader, createAccretionNoise } from './accretion-disk';
 import { COSMIC_ZOOM_GAIN, PINCH_MIN_DISTANCE, pinchZoomTarget } from './cosmic-navigation';
 import {
-  createPortalGuidance, advancePortalGuidance, portalRideDistance, softenPortalTurn,
+  createPortalGuidance, advancePortalGuidance, softenPortalTurn,
   PORTAL_LOOK_RATE, PORTAL_PITCH_RATE, PORTAL_FORWARD_LOG_RATE,
 } from './portal-guidance';
 import {
@@ -960,7 +962,7 @@ const fragmentShader = /* glsl */ `
     float opaqueDistance = hasWater ? waterDistance : 1000000.0;
     vec3 roomColor = hasWater ? waterColor : alternateSky(rayDirection);
 
-    float sphereRadius = 1.24;
+    float sphereRadius = ${INNER_RADIUS};
     float sphereB = dot(altOrigin, rayDirection);
     float sphereC = dot(altOrigin, altOrigin) - sphereRadius * sphereRadius;
     float sphereDiscriminant = sphereB * sphereB - sphereC;
@@ -1700,12 +1702,12 @@ type PortalExitPose = { azimuth: number; elevation: number; boxYaw: number; boxP
 
 function readPortalBackPose(): PortalExitPose | null {
   const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-  if (navigation?.type !== 'back_forward') return null;
+  if (navigation?.type !== 'back_forward' && navigation?.type !== 'reload') return null;
   const pose = window.history.state?.quaPortalExit;
   return pose && [pose.azimuth, pose.elevation, pose.boxYaw, pose.boxPitch].every(Number.isFinite) ? pose : null;
 }
 
-export default function BlackHoleExperience() {
+export default function BlackHoleExperience({release}: {release: () => void}) {
   const [portalBackPose] = useState(readPortalBackPose);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const trackRef = useRef<ReturnType<typeof createSoundtrack> | null>(null);
@@ -1851,7 +1853,7 @@ export default function BlackHoleExperience() {
     const cosmicMinRadius = 1.55;
     const cosmicMaxRadius = COSMIC_DETAIL_RADIUS * MATRIX_SCALE ** MATRIX_ZOOM_END;
     const alternateEntryDistance = BOX_REALM_ENTRY.distance;
-    const alternateCrossDistance = 1.1;
+    const alternateCrossDistance = INNER_RADIUS;
     const alternateMaxDistance = tidalDistance(TIDAL_ZOOM_END);
     const portalRoute = {
       // Keep the left key's sweep through the central boxes. As their outer
@@ -1903,10 +1905,19 @@ export default function BlackHoleExperience() {
     let cruise = createCruise(initialRadius, outerPass, closePass);
     let approach = false;
     let rideStart = alternateEntryDistance;
-    let rideBeats = 0;
+    let rideProgress = 0, rideFrom = 0;
+    let exitMuted = false;
     const startPortalRide = () => {
       rideStart = alternateDistance;
-      rideBeats = 0;
+      // Rejoining after steering keeps the remaining passage. Back and
+      // manual approaches near the hole only need the tail of the track.
+      if (!rideProgress || rideProgress >= 1) {
+        rideProgress = THREE.MathUtils.clamp(Math.log(alternateEntryDistance / rideStart)
+          / Math.log(alternateEntryDistance / alternateCrossDistance), 0, .99);
+      }
+      rideFrom = rideProgress;
+      trackRef.current?.enterRed();
+      if (visible) trackRef.current?.resumeRed(rideFrom);
       targetAlternateDistance = alternateDistance;
     };
     let held: FlightCommand | null = null;
@@ -1920,7 +1931,10 @@ export default function BlackHoleExperience() {
       if (approach === value) return;
       if (realityPhase === 'alternate') {
         if (value) startPortalRide();
-        else targetAlternateDistance = alternateDistance;
+        else {
+          targetAlternateDistance = alternateDistance;
+          trackRef.current?.holdRed();
+        }
       }
       approach = value;
       setEntering(value);
@@ -1997,6 +2011,7 @@ export default function BlackHoleExperience() {
       roll = targetRoll = 0;
       azimuth = targetAzimuth = BOX_REALM_ENTRY.azimuth;
       elevation = targetElevation = BOX_REALM_ENTRY.elevation;
+      rideProgress = 0;
       alternateDistance = targetAlternateDistance = alternateEntryDistance;
       boxYaw = BOX_REALM_ENTRY.boxYaw;
       boxPitch = BOX_REALM_ENTRY.boxPitch;
@@ -2236,6 +2251,7 @@ export default function BlackHoleExperience() {
       lastLookInputTime = -Infinity;
       // Both the tunnel and the guide arrive here. Browser Back deliberately
       // restores the last pose instead of sending the visitor forward again.
+      trackRef.current?.enterRed();
       if (ride && approach) startPortalRide();
       else setApproach(ride);
     };
@@ -2260,6 +2276,7 @@ export default function BlackHoleExperience() {
         roll = targetRoll = 0;
         azimuth = targetAzimuth = initialAzimuth;
         elevation = targetElevation = initialElevation;
+        rideProgress = 0;
         alternateDistance = targetAlternateDistance = alternateEntryDistance;
         boxYaw = BOX_REALM_ENTRY.boxYaw;
         boxPitch = BOX_REALM_ENTRY.boxPitch;
@@ -2300,6 +2317,10 @@ export default function BlackHoleExperience() {
     };
     const onVisibility = () => {
       visible = !document.hidden;
+      if (realityPhase === 'alternate' && approach) {
+        if (visible) trackRef.current?.resumeRed(rideProgress);
+        else trackRef.current?.holdRed();
+      }
       if (!visible) onBlur();
       if (visible) {
         lastFrameTime = performance.now();
@@ -2315,6 +2336,8 @@ export default function BlackHoleExperience() {
       destinationRequested = false;
       // Back up past the opaque sphere so Back returns to a usable view.
       alternateDistance = targetAlternateDistance = alternateCrossDistance * 3;
+      trackRef.current?.enterRed();
+      rideProgress = 0;
       portalGuidance.closestDistance = alternateCrossDistance;
       targetAzimuth = azimuth;
       targetElevation = elevation;
@@ -2422,10 +2445,9 @@ export default function BlackHoleExperience() {
           const travel = delta * (0.32 + 0.68 * THREE.MathUtils.smoothstep(elapsed, 0, 0.9));
           targetRadius *= Math.exp(-travel * 0.84);
         } else {
-          rideBeats += delta * TRACK_BPM / 60;
-          targetAlternateDistance = portalRideDistance(
-            rideStart, alternateCrossDistance, rideBeats, alternateEntryDistance,
-          );
+          rideProgress = trackRef.current?.redProgress(delta)
+            ?? Math.min(1, rideProgress + delta / RED_SECONDS);
+          targetAlternateDistance = redDistance(rideStart, rideFrom, rideProgress);
         }
       }
       const boost = keys.has('shift') ? 2.15 : 1;
@@ -2473,7 +2495,9 @@ export default function BlackHoleExperience() {
       } else {
         radius += (targetRadius - radius) * zoomEase;
       }
-      if (alternateDistance > alternateEntryDistance || targetAlternateDistance > alternateEntryDistance) {
+      if (approach && realityPhase === 'alternate') {
+        alternateDistance = targetAlternateDistance;
+      } else if (alternateDistance > alternateEntryDistance || targetAlternateDistance > alternateEntryDistance) {
         alternateDistance = Math.exp(THREE.MathUtils.lerp(
           Math.log(alternateDistance), Math.log(targetAlternateDistance), zoomEase,
         ));
@@ -2551,10 +2575,14 @@ export default function BlackHoleExperience() {
       }
 
       if (realityPhase === 'alternate'
+        && (!approach || rideProgress >= 1)
         && targetAlternateDistance <= alternateCrossDistance + 0.001
         && alternateDistance <= alternateCrossDistance + 0.018) {
         realityPhase = 'returning';
-        if (trackRef.current) pauseSound();
+        exitMuted = intent.current === 'muted';
+        trackRef.current?.finishRed();
+        soundRequest.current++;
+        setSound('off');
         suppressZoomUntilKeyUp = true;
         exitFrameReady = false;
         destinationRequested = false;
@@ -2573,6 +2601,8 @@ export default function BlackHoleExperience() {
           destinationRequested = true;
           try {
             sessionStorage.setItem(PORTAL_ARRIVAL_KEY, String(Date.now()));
+            if (exitMuted) sessionStorage.setItem('qua.portal-muted', String(Date.now()));
+            else sessionStorage.removeItem('qua.portal-muted');
           } catch {
             // Navigation still works when browser storage is unavailable.
           }
@@ -2583,7 +2613,14 @@ export default function BlackHoleExperience() {
             // A cached page can still restore its in-memory position.
           }
           try {
-            window.location.assign(ORIGINAL_QUA_SITE_URL);
+            void openHome(ORIGINAL_QUA_SITE_URL, () => {
+              if (trackRef.current && !exitMuted) {
+                const player = trackRef.current.detach();
+                Object.assign(window, {quaArrivalPlayer: player});
+                trackRef.current = null;
+              }
+              release();
+            });
           } catch {
             restorePortalAfterExit();
           }
