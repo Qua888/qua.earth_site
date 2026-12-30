@@ -13,7 +13,7 @@ import { createGravityTable, gravityShader } from './gravity';
 import { accretionShader, createAccretionNoise } from './accretion-disk';
 import { COSMIC_ZOOM_GAIN, PINCH_MIN_DISTANCE, pinchZoomTarget } from './cosmic-navigation';
 import {
-  createPortalGuidance, advancePortalGuidance,
+  createPortalGuidance, advancePortalGuidance, portalRideDistance, softenPortalTurn,
   PORTAL_LOOK_RATE, PORTAL_PITCH_RATE, PORTAL_FORWARD_LOG_RATE,
 } from './portal-guidance';
 import {
@@ -1890,6 +1890,13 @@ export default function BlackHoleExperience() {
     let closePass = closePassRadius(initialWidth, initialHeight);
     let cruise = createCruise(initialRadius, outerPass, closePass);
     let approach = false;
+    let rideStart = alternateEntryDistance;
+    let rideBeats = 0;
+    const startPortalRide = () => {
+      rideStart = alternateDistance;
+      rideBeats = 0;
+      targetAlternateDistance = alternateDistance;
+    };
     let held: FlightCommand | null = null;
     let heldTime = 0;
     let lastBeat: number | null = null;
@@ -1899,6 +1906,10 @@ export default function BlackHoleExperience() {
 
     const setApproach = (value: boolean) => {
       if (approach === value) return;
+      if (realityPhase === 'alternate') {
+        if (value) startPortalRide();
+        else targetAlternateDistance = alternateDistance;
+      }
       approach = value;
       setEntering(value);
     };
@@ -1920,6 +1931,10 @@ export default function BlackHoleExperience() {
       }
     };
     flight.current = (command, phase) => {
+      if (realityPhase === 'entering' && command === 'enter') {
+        if (phase === 'end' || phase === 'tap') setApproach(!approach);
+        return;
+      }
       if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') return;
       if (phase === 'end' || phase === 'tap') unlockSound();
       if (command === 'enter') {
@@ -2135,6 +2150,7 @@ export default function BlackHoleExperience() {
         }
         return;
       }
+      if (realityPhase === 'entering' && event.key === 'Escape') setApproach(false);
       if (realityPhase !== 'cosmic' && realityPhase !== 'alternate') return;
       if (target?.closest('a, input, textarea, select, [contenteditable="true"]')) return;
       if (target?.closest('button') && !target.closest('.crystal-egg, .sound-control, .screen-toggle')) return;
@@ -2375,10 +2391,16 @@ export default function BlackHoleExperience() {
         nudge(held, delta);
       }
       if (approach && stableReality) {
-        const elapsed = Math.max(0, (now - lastInteractionTime) / 1000);
-        const travel = delta * (0.32 + 0.68 * THREE.MathUtils.smoothstep(elapsed, 0, 0.9));
-        if (realityPhase === 'cosmic') targetRadius *= Math.exp(-travel * 0.84);
-        else targetAlternateDistance *= Math.exp(-travel * 0.97);
+        if (realityPhase === 'cosmic') {
+          const elapsed = Math.max(0, (now - lastInteractionTime) / 1000);
+          const travel = delta * (0.32 + 0.68 * THREE.MathUtils.smoothstep(elapsed, 0, 0.9));
+          targetRadius *= Math.exp(-travel * 0.84);
+        } else {
+          rideBeats += delta * TRACK_BPM / 60;
+          targetAlternateDistance = portalRideDistance(
+            rideStart, alternateCrossDistance, rideBeats, alternateEntryDistance,
+          );
+        }
       }
       const boost = keys.has('shift') ? 2.15 : 1;
       if (stableReality) {
@@ -2435,6 +2457,7 @@ export default function BlackHoleExperience() {
 
       if (realityPhase === 'alternate') {
         advancePortalGuidance(portalGuidance, previousAlternateDistance, alternateDistance, portalTurn);
+        if (approach) softenPortalTurn(portalTurn);
         const manualLook = keys.has('a') || keys.has('d') || keys.has('q') || keys.has('e')
           || keys.has('arrowleft') || keys.has('arrowright') || keys.has('arrowup') || keys.has('arrowdown')
           || now - lastLookInputTime < 600;
@@ -2452,8 +2475,10 @@ export default function BlackHoleExperience() {
           Math.sin(elevation - previousElevation),
           Math.cos(elevation - previousElevation),
         );
-        const signedTravel = Math.min(previousAlternateDistance, BOX_REALM_NEAR_DISTANCE)
-          - Math.min(alternateDistance, BOX_REALM_NEAR_DISTANCE);
+        const from = Math.min(previousAlternateDistance, BOX_REALM_NEAR_DISTANCE);
+        const to = Math.min(alternateDistance, BOX_REALM_NEAR_DISTANCE);
+        // Bound the spin where the big outer frames meet the inner room.
+        const signedTravel = approach ? (reducedMotion ? 0 : Math.log(from / to)) : from - to;
         const roomMotion = uniforms.uMotion.value;
         boxYaw += signedYaw * 0.96 + signedTravel * 0.11 + delta * 0.16 * roomMotion;
         boxPitch += signedPitch * 0.84 + signedTravel * 0.045 + delta * 0.09 * roomMotion;
@@ -2493,7 +2518,9 @@ export default function BlackHoleExperience() {
         entryResetApplied = false;
         suppressZoomUntilKeyUp = true;
         setAlternateRealityActive(true);
-        markInteraction();
+        // Only carry an explicit Enter through the tunnel. Manual zoom,
+        // reduced motion and browser Back still arrive under user control.
+        if (reducedMotion) setApproach(false);
       }
 
       if (realityPhase === 'alternate'
@@ -2515,7 +2542,8 @@ export default function BlackHoleExperience() {
         }
         if (realityMix >= 1) {
           realityPhase = 'alternate';
-          markInteraction();
+          lastInteractionTime = now;
+          if (approach) startPortalRide();
         }
       } else if (realityPhase === 'returning' && !destinationRequested) {
         if (exitFrameReady) {
@@ -2672,7 +2700,7 @@ export default function BlackHoleExperience() {
       {supported && !ascensionActive && (
         <div className="orbit-hints">
           <p id="controls">
-            <span className="orbit-hint-desktop">{alternateRealityActive ? 'Scroll forward to enter the portal' : 'Drag to orbit · Scroll to zoom'}</span>
+            <span className="orbit-hint-desktop">{alternateRealityActive && entering ? 'Drag to steer · Stop to pause' : 'Drag to orbit · Scroll to zoom'}</span>
             {!alternateRealityActive && <span className="orbit-hint-touch">Drag to orbit · Pinch to zoom</span>}
           </p>
           <p id="keyboard-controls">Arrow keys orbit · W / S zoom · R resets</p>

@@ -133,3 +133,19 @@ export function advancePortalGuidance(
   state.closestDistance = closest;
   return target;
 }
+
+// Eight bars of forward travel, independent of audio permissions and mute.
+// Integrate a smooth start over one beat so slow frames cover the same path.
+export function portalRideDistance(start: number, end: number, beats: number, entry = start) {
+  const t = Math.max(0, beats);
+  const progress = t < 1 ? smoothIntegral(t) : t - .5;
+  // Rejoining partway keeps the same cruising speed and one-beat ease.
+  return Math.max(end, start * (end / entry) ** (progress / (8 * 4 - .5)));
+}
+
+// The manual path simulates holding the arrow keys. On the ride, use a
+// gentler arc and keep the horizon above the water all the way to the orb.
+export function softenPortalTurn(turn: PortalGuidanceDelta) {
+  turn.yaw *= .18;
+  turn.pitch *= .14;
+}

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createPortalGuidance, advancePortalGuidance, PORTAL_LOOK_RATE, PORTAL_PITCH_RATE, PORTAL_FORWARD_LOG_RATE} from './portal-guidance.ts';
+import {portalRideDistance, softenPortalTurn, createPortalGuidance, advancePortalGuidance, PORTAL_LOOK_RATE, PORTAL_PITCH_RATE, PORTAL_FORWARD_LOG_RATE} from './portal-guidance.ts';
 
 const close = (actual, expected, epsilon = 1e-10) => assert.ok(Math.abs(actual - expected) < epsilon, `${actual} differs from ${expected}`);
 const state = createPortalGuidance(3600);
@@ -172,3 +172,26 @@ for (const badStart of [NaN, Infinity, 0, -1]) {
   close(advancePortalGuidance(invalidRise, 3600, 1.1).pitch, .48);
 }
 console.log('PASS: sustained left/up arrow turns through both boxes into the portal, frame-rate/input-independent travel, smooth steering endpoints, no backtracking accumulation, reusable result, reset and invalid input.');
+
+
+const rideEntry = tidal(7.4);
+for (const fps of [24, 60, 120]) {
+  const path = createPortalGuidance(rideEntry, outerProfile);
+  let distance = rideEntry, sweep = 0, rise = 0;
+  for (let frame = 1; distance > 1.100001; frame++) {
+    const beats = frame / fps * 116 / 60;
+    const next = portalRideDistance(rideEntry, 1.1, beats);
+    assert(next < distance && next >= 1.1);
+    const turn = advancePortalGuidance(path, distance, next);
+    softenPortalTurn(turn);
+    assert(Math.abs(turn.yaw) * fps < .21);
+    sweep += turn.yaw;
+    rise += turn.pitch;
+    distance = next;
+    if (distance <= 1.100001) assert(Math.abs(beats - 32) <= 2 / fps);
+  }
+  assert(sweep < -3 && sweep > -3.3 && rise > 0 && rise < 1);
+}
+close(portalRideDistance(180, 1.1, 0, rideEntry), 180);
+close(portalRideDistance(180, 1.1, 2, rideEntry) / 180,
+  portalRideDistance(rideEntry, 1.1, 2) / rideEntry);
