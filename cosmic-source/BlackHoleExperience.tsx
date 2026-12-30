@@ -1304,15 +1304,26 @@ const fragmentShader = /* glsl */ `
     flowing.y -= travel * 0.09;
     flowing.z += sin(local.x * 1.5 - travel * 0.13) * 0.16;
     float fold = portalCrystalFold(flowing);
-    vec3 gold = mix(vec3(0.36, 0.22, 0.075), vec3(1.0, 0.84, 0.43), 0.3 + light * 0.7);
-    vec3 rainbow = 0.56 + 0.44 * cos(vec3(0.0, 2.1, 4.2)
-      + reflected.y * 4.5 + reflected.x * 2.7 + fold * 7.0 + travel * 0.06);
+    // Spiral the disk's own violet-to-white heat palette around the moving
+    // crystal folds. Keep the facet reflections independent of the color flow.
+    float spiral = 3.0 * angle + 3.6 * depth - travel * 0.49;
+    float current = 0.5 + 0.5 * sin(spiral + 1.5 * fold
+      + 0.7 * sin(2.0 * angle - depth * 4.0 + travel * 0.32));
     float chrome = pow(0.5 + 0.5 * sin(reflected.y * 9.0 + reflected.x * 3.0), 6.0);
-    vec3 crystal = mix(gold, rainbow, 0.17 + fold * 0.34 + pow(1.0 - facing, 1.8) * 0.23);
-    crystal = mix(crystal * 0.72, crystal + vec3(0.25), chrome * 0.65);
     float sheen = pow(0.5 + 0.5 * sin(local.y * 6.0
       + local.x * 3.0 - travel * 0.36 + fold * 4.0), 5.0);
-    crystal += rainbow * fold * 0.16 + mix(gold, rainbow, 0.38) * sheen * 0.11;
+    // Wrap a whole number of gas tiles around the angular seam. The fine
+    // streaks ride the same spiral as the broad bands and bend at the folds.
+    vec2 flowUV = vec2(depth * 0.21 + travel * 0.055, spiral * 0.318309886 + fold * 0.38);
+    float eddy = textureLod(uDiskNoise, flowUV, 0.0).r - 0.5;
+    float fiber = textureLod(uDiskNoise, flowUV * vec2(2.0, 4.0)
+      + vec2(-travel * 0.025, eddy * 0.55), 0.0).r - 0.5;
+    float heat = 0.16 + 0.65 * current + 0.29 * fold + 0.09 * sheen
+      + 0.36 * eddy + 0.24 * fiber;
+    vec3 fire = accretionColor(heat);
+    float relief = 0.39 + 0.57 * fold + 0.24 * light + 0.13 * (1.0 - facing);
+    vec3 crystal = fire * relief * (0.56 + 0.94 * current);
+    crystal += accretionColor(0.81 + 0.19 * current) * (0.07 * chrome + 0.08 * sheen);
 
     // Receding octagonal ribs and long facet seams make the depth readable.
     float ribPhase = depth * 4.8 + travel * 1.65;
@@ -1322,8 +1333,9 @@ const fragmentShader = /* glsl */ `
     float seams = 1.0 - smoothstep(0.0, max(fwidth(facetPhase) * 1.4, 0.014), abs(facetPhase));
     float distant = smoothstep(0.2, 4.7, depth);
     crystal *= mix(0.94, 0.24, distant);
-    crystal += mix(gold, rainbow, 0.34) * (ribs * 0.45 + seams * 0.38)
+    crystal += accretionColor(0.56 + 0.42 * current) * (ribs * 0.38 + seams * 0.32)
       * (1.0 - smoothstep(3.7, 5.3, depth));
+    crystal = 1.0 - exp(-crystal * 1.24);
     float pupil = exp(-r * r * tunnelScale * tunnelScale / 0.0012);
     crystal += pupilColor * pupil * 1.3;
     if (progress > 0.49) {
@@ -2022,8 +2034,7 @@ export default function BlackHoleExperience() {
       dragging = true;
       canvas.classList.add('pointer-orbit');
       canvas.focus({ preventScroll: true });
-      // A tap to unlock sound should not put the automatic ride on hold.
-      if (approach) markInteraction();
+      // A tap can unlock audio. Only a drag or pinch takes over steering.
       lastPointerX = event.clientX;
       lastPointerY = event.clientY;
       if (event.pointerType === 'touch') {
@@ -2186,8 +2197,7 @@ export default function BlackHoleExperience() {
 
     const onKeyUp = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase();
-      keys.delete(key);
-      if (navigationKeys.has(key)) markInteraction();
+      if (keys.delete(key) && navigationKeys.has(key)) markInteraction();
       if (key === 'w') suppressZoomUntilKeyUp = false;
     };
     const onCosmicWheel = (event: WheelEvent) => {
@@ -2201,8 +2211,7 @@ export default function BlackHoleExperience() {
       if (realityPhase === 'cosmic') targetRadius *= Math.exp(travel * COSMIC_ZOOM_GAIN);
       else targetAlternateDistance *= Math.exp(travel);
     };
-    const onBlur = () => {
-      setApproach(false);
+    const clearInput = () => {
       held = null;
       clearHover();
       guideSteerRef.current = 0;
@@ -2212,6 +2221,23 @@ export default function BlackHoleExperience() {
       pinchAnchor = null;
       dragging = false;
       suppressZoomUntilKeyUp = false;
+    };
+
+    const onBlur = () => {
+      clearInput();
+      // Focus changes and the iPhone browser UI are not steering commands.
+      if (realityPhase === 'cosmic') setApproach(false);
+    };
+
+    const enterRedRealm = (ride: boolean) => {
+      clearInput();
+      realityPhase = 'alternate';
+      lastInteractionTime = performance.now();
+      lastLookInputTime = -Infinity;
+      // Both the tunnel and the guide arrive here. Browser Back deliberately
+      // restores the last pose instead of sending the visitor forward again.
+      if (ride && approach) startPortalRide();
+      else setApproach(ride);
     };
 
     guideChoiceRef.current = (choice) => {
@@ -2224,9 +2250,9 @@ export default function BlackHoleExperience() {
       uniforms.uCloudRealm.value = 0;
       radius = targetRadius = initialRadius;
       if (choice === 1) {
-        realityPhase = 'alternate';
         realityMix = 1;
         applyAlternateEntryPose();
+        enterRedRealm(true);
         setAlternateRealityActive(true);
       } else {
         realityPhase = 'cosmic';
@@ -2244,7 +2270,7 @@ export default function BlackHoleExperience() {
       uniforms.uRealityMix.value = realityMix;
       setGuideStage('hidden');
       setAscensionActive(false);
-      markInteraction();
+      if (choice !== 1) markInteraction();
       canvas.focus({ preventScroll: true });
     };
     const onResize = () => {
@@ -2278,11 +2304,11 @@ export default function BlackHoleExperience() {
       if (visible) {
         lastFrameTime = performance.now();
         display.reset();
-        markInteraction();
+        lastInteractionTime = lastFrameTime;
       }
     };
     const restorePortalAfterExit = () => {
-      onBlur();
+      clearInput();
       realityPhase = 'alternate';
       realityMix = 1;
       exitFrameReady = false;
@@ -2516,11 +2542,12 @@ export default function BlackHoleExperience() {
         && radius <= cosmicMinRadius + 0.025) {
         realityPhase = 'entering';
         entryResetApplied = false;
-        suppressZoomUntilKeyUp = true;
         setAlternateRealityActive(true);
-        // Only carry an explicit Enter through the tunnel. Manual zoom,
-        // reduced motion and browser Back still arrive under user control.
-        if (reducedMotion) setApproach(false);
+        // Arm the ride on crossing, including wheel, pinch and W arrivals.
+        // Stop or Escape during the tunnel can still opt out. With reduced
+        // motion an explicit Enter continues forward without automatic turns.
+        clearInput();
+        if (!reducedMotion) setApproach(true);
       }
 
       if (realityPhase === 'alternate'
@@ -2540,11 +2567,7 @@ export default function BlackHoleExperience() {
           applyAlternateEntryPose();
           entryResetApplied = true;
         }
-        if (realityMix >= 1) {
-          realityPhase = 'alternate';
-          lastInteractionTime = now;
-          if (approach) startPortalRide();
-        }
+        if (realityMix >= 1) enterRedRealm(approach);
       } else if (realityPhase === 'returning' && !destinationRequested) {
         if (exitFrameReady) {
           destinationRequested = true;
@@ -2752,7 +2775,9 @@ export default function BlackHoleExperience() {
       <p className="sr-only" role="status">
         {ascensionActive
           ? 'Beyond the last star. Meet the golden guide and choose a path.'
-          : alternateRealityActive ? 'Portal realm active. Move forward through the red frames to reach the main site.' : ''}
+          : alternateRealityActive ? (entering
+            ? 'Moving through the red frames toward the main site. Select Stop to pause.'
+            : 'Portal realm active. Select Enter to continue toward the main site.') : ''}
       </p>
     </main>
   );
