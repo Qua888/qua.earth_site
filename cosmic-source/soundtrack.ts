@@ -1,5 +1,6 @@
-import {RED_SECONDS} from './red-ride';
-const redUrl = new URL('./red-squares.mp3', import.meta.url).href;
+import {RED_ENTRY, RED_TRAVEL, RED_HOLE, HOME_START, RED_SECONDS} from './red-ride';
+import {createRedMix} from './red-mix';
+const homeUrl = '/original/assets/infinity-focused-in-a-body.m4a';
 // Stream the uploaded mix to avoid keeping a full stereo decode on phones.
 export const TRACK_BPM = 116;
 const INTRO = 3.33;
@@ -28,38 +29,80 @@ export function createSoundtrack(context: AudioContext) {
   function connectGraph() {
     if (source) return;
     source = context.createMediaElementSource(audio);
-    source.connect(envelope);
+    source.connect(prepared ? homeAnalysis : envelope);
   }
-  if (!nativeIntro) connectGraph();
+
   let pauseTimer: number | undefined;
   let wanted = false;
   let request = 0;
   let previousTime = 0;
   let cycles = 0;
-  let red = false, moving = false, ended = false;
-  let position = 0, stalled = 0;
-  let fallback = false;
-  const duration = () => Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : RED_SECONDS;
+  const bridge = createRedMix(context,volume);
+  let red=false, moving=false, returning=false, prepared=false;
+  let position=0, homeStarted=false;
+  let prepareTimer:number|undefined;
+  const homeGain=context.createGain();
+  const homeAnalysis=context.createAnalyser();
+  homeGain.gain.value=0;
+  homeAnalysis.connect(homeGain).connect(context.destination);
+  if (!nativeIntro) connectGraph();
 
-  function runRed() {
-    if (!moving || ended || !wanted) return;
-    const id = ++request;
-    if (audio.error) audio.load();
-    if (Math.abs(audio.currentTime - position * duration()) > .045)
-      audio.currentTime = position * duration();
-    fallback = false;
-    stalled = 0;
-    if (source) void context.resume().catch(() => {});
-    void audio.play().catch(() => {
-      if (id === request) fallback = true;
-    });
+  function prepareHome() {
+    if(prepared)return;
+    prepared=true;
+    audio.pause();
+    audio.onplaying=audio.onseeked=audio.ondurationchange=null;
+    source?.disconnect();
+    audio.src=homeUrl;
+    audio.loop=true;
+    audio.preload='auto';
+    audio.load();
+    if(source)source.connect(homeAnalysis);
   }
 
-  function holdRed() {
-    if (!red) return;
-    moving = false;
+  function beginHome(){
+    if(homeStarted || !wanted || !source || context.state!=='running')return;
+    prepareHome();
+    homeStarted=true;
+    void audio.play().then(()=>{
+      if(!wanted)return;
+      const now=context.currentTime;
+      const seconds=Math.max(.5,RED_SECONDS-bridge.time());
+      homeGain.gain.cancelScheduledValues(now);
+      homeGain.gain.setValueAtTime(0,now);
+      for(let i=1;i<=48;i++){
+        homeGain.gain.linearRampToValueAtTime(.25*Math.sin(Math.PI*i/96),now+seconds*i/48);
+      }
+    }).catch(()=>{homeStarted=false;});
+  }
+
+  function enterRed(){
+    if(red)return;
+    red=true;
     request++;
-    audio.pause();
+    window.clearTimeout(pauseTimer);
+    if(!source && context.state==='running'){
+      volume.gain.value=wanted?1:0;
+      connectGraph();
+    }
+    if(!wanted)volume.gain.value=0;
+    // Never rewind the black-hole player. Fade from its actual loop level.
+    const now=context.currentTime;
+    const gain=envelope.gain;
+    const level=gain.value;
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(level,now);
+    for(let i=1;i<=48;i++){
+      gain.linearRampToValueAtTime(level*Math.cos(Math.PI*i/96),now+RED_ENTRY*i/48);
+    }
+    bridge.play();
+    prepareTimer=window.setTimeout(prepareHome,(RED_ENTRY+.12)*1000);
+  }
+
+  function holdRed(){
+    if(!red||returning)return;
+    moving=false;
+    bridge.hold();
   }
 
   // A half-cosine eases both ends. Short ramps can be interrupted at any
@@ -114,59 +157,43 @@ export function createSoundtrack(context: AudioContext) {
 
   return {
     enableAnalysis,
-    enterRed() {
-      if (red) return;
-      red = true;
-      request++;
-      window.clearTimeout(pauseTimer);
-      audio.pause();
-      audio.loop = false;
-      audio.src = redUrl;
-      // Reuse the gesture-authorized element, especially on iPhone.
-      envelope.gain.cancelScheduledValues(0);
-      envelope.gain.value = 1;
-      volume.gain.cancelScheduledValues(0);
-      volume.gain.value = wanted ? 1 : 0;
-      audio.load();
+    enterRed,
+    entryTime(){
+      return context.state==='running' ? bridge.time() : undefined;
     },
-    resumeRed(at: number) {
-      position = at;
-      moving = true;
-      ended = false;
-      runRed();
+    resumeRed(at:number){
+      position=at;
+      moving=true;
+      bridge.resume(at);
     },
     holdRed,
-    redProgress(dt: number) {
-      if (!moving) return position;
-      if (wanted && !fallback) {
-        if (audio.ended) return position = 1;
-        const measured = audio.currentTime / duration();
-        if (measured > position) {
-          stalled = 0;
-          position = Math.min(.999999, measured);
-        } else stalled += dt;
-        if (stalled < 5 && !audio.error) return position;
-        // A broken download must never trap the visitor in the portal.
-        fallback = true;
-        request++;
-        audio.pause();
-      }
-      return position = Math.min(1, position + dt / RED_SECONDS);
+    redProgress(dt:number) {
+      if(!moving)return position;
+      if(context.state==='running'){
+        if(bridge.progress()+.01<position) bridge.resume(position);
+        position=Math.max(position,bridge.progress());
+      }else position=Math.min(1,position+dt/RED_TRAVEL);
+      return position;
     },
-    finishRed() {
-      holdRed();
-      ended = true;
-      wanted = false;
+    finishRed(){
+      returning=true;
+      moving=false;
+      bridge.exit();
+    },
+    exitTime(elapsed:number){
+      const t=context.state==='running'?Math.max(0,bridge.time()-RED_HOLE):elapsed;
+      if(t>=HOME_START-RED_HOLE && !homeStarted) beginHome();
+      return t;
     },
     async start(mode: 'auto' | 'gesture' | 'button' | 'touch') {
       const id = ++request;
       wanted = true;
       window.clearTimeout(pauseTimer);
       if (red) {
-        if (ended) return false;
-        if (!source) enableAnalysis();
-        if (source) fade(volume.gain, 1, TOGGLE);
-        runRed();
+        connectGraph();
+        void context.resume().catch(()=>{});
+        fade(volume.gain,1,TOGGLE);
+        if (returning && homeStarted) fade(homeGain.gain,.25,TOGGLE);
         return true;
       }
       let timeout: number | undefined;
@@ -208,9 +235,8 @@ export function createSoundtrack(context: AudioContext) {
       request++;
       if (red) {
         // Keep the camera clock running while the listener fades out.
-        if (!source) { audio.pause(); return; }
         fade(volume.gain, 0, TOGGLE);
-        pauseTimer = window.setTimeout(() => audio.pause(), TOGGLE*1000 + 30);
+        if(homeStarted)fade(homeGain.gain,0,TOGGLE);
         return;
       }
       if (!source) {
@@ -226,7 +252,7 @@ export function createSoundtrack(context: AudioContext) {
       }, TOGGLE * 1000 + 30);
     },
     sample() {
-      if (audio.paused || audio.readyState < 2 || !Number.isFinite(audio.duration) || (source && context.state !== 'running')) return null;
+      if (red || audio.paused || audio.readyState < 2 || !Number.isFinite(audio.duration) || (source && context.state !== 'running')) return null;
       const time = audio.currentTime;
       if (time + 1 < previousTime) cycles++;
       previousTime = time;
@@ -243,13 +269,16 @@ export function createSoundtrack(context: AudioContext) {
     detach() {
       request++;
       window.clearTimeout(pauseTimer);
-      audio.onplaying = audio.onseeked = audio.ondurationchange = null;
-      audio.pause();
-      source?.disconnect();
-      spectrum.disconnect();
-      return {audio, context, source};
+      window.clearTimeout(prepareTimer);
+      prepareHome();
+      // Leave both gain curves running across the DOM replacement. The
+      // home page adopts this live graph without replaying its first note.
+      return {audio,context,source,gain:homeGain,analyser:homeAnalysis,
+        crossfading:homeStarted,stopTail:()=>bridge.dispose()};
     },
     dispose() {
+      bridge.dispose();
+      window.clearTimeout(prepareTimer);
       request++;
       window.clearTimeout(pauseTimer);
       audio.onplaying = audio.onseeked = audio.ondurationchange = null;

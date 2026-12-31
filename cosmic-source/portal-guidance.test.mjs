@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {redDistance, RED_SECONDS, INNER_RADIUS} from './red-ride.ts';
+import {redDistance, RED_TRAVEL, RED_ENTRY, RED_HOLE, RED_SECONDS, HOME_START, redProgressAt, INNER_RADIUS} from './red-ride.ts';
 import {softenPortalTurn, createPortalGuidance, advancePortalGuidance, PORTAL_LOOK_RATE, PORTAL_PITCH_RATE, PORTAL_FORWARD_LOG_RATE} from './portal-guidance.ts';
 
 const close = (actual, expected, epsilon = 1e-10) => assert.ok(Math.abs(actual - expected) < epsilon, `${actual} differs from ${expected}`);
@@ -179,8 +179,8 @@ const rideEntry = tidal(7.4);
 for (const fps of [24, 60, 120]) {
   const path = createPortalGuidance(rideEntry, outerProfile);
   let distance = rideEntry, sweep = 0, rise = 0;
-  for (let frame = 1; frame <= Math.ceil(RED_SECONDS*fps); frame++) {
-    const progress = frame / (RED_SECONDS*fps);
+  for (let frame = 1; frame <= Math.ceil(RED_TRAVEL*fps); frame++) {
+    const progress = frame / (RED_TRAVEL*fps);
     const next = redDistance(rideEntry, 0, progress);
     assert(next < distance && next >= INNER_RADIUS);
     assert.equal(next === INNER_RADIUS, progress >= 1);
@@ -196,3 +196,10 @@ for (const fps of [24, 60, 120]) {
 close(redDistance(180,.6,.6),180);
 assert(redDistance(180,.6,.99)>INNER_RADIUS);
 close(redDistance(180,.6,1),INNER_RADIUS);
+
+close(redProgressAt(0),0);
+close(redProgressAt(RED_ENTRY),0);
+close(redProgressAt(RED_HOLE),1);
+close(redProgressAt(RED_SECONDS),1);
+assert(RED_HOLE < HOME_START && HOME_START < RED_HOLE+3);
+assert(RED_HOLE+3 < RED_SECONDS);

@@ -3,7 +3,7 @@ import { openHome } from './home-transition';
 
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { INNER_RADIUS, RED_SECONDS, redDistance } from './red-ride';
+import { INNER_RADIUS, RED_ENTRY, RED_TRAVEL, redDistance } from './red-ride';
 import { openingSwipe } from './opening-swipe';
 import { FullscreenControl } from './FullscreenControl';
 import { createSoundtrack, TRACK_BPM } from './soundtrack';
@@ -2254,6 +2254,7 @@ export default function BlackHoleExperience({release}: {release: () => void}) {
       trackRef.current?.enterRed();
       if (ride && approach) startPortalRide();
       else setApproach(ride);
+      if(!ride)trackRef.current?.holdRed();
     };
 
     guideChoiceRef.current = (choice) => {
@@ -2337,6 +2338,7 @@ export default function BlackHoleExperience({release}: {release: () => void}) {
       // Back up past the opaque sphere so Back returns to a usable view.
       alternateDistance = targetAlternateDistance = alternateCrossDistance * 3;
       trackRef.current?.enterRed();
+      trackRef.current?.holdRed();
       rideProgress = 0;
       portalGuidance.closestDistance = alternateCrossDistance;
       targetAzimuth = azimuth;
@@ -2446,7 +2448,7 @@ export default function BlackHoleExperience({release}: {release: () => void}) {
           targetRadius *= Math.exp(-travel * 0.84);
         } else {
           rideProgress = trackRef.current?.redProgress(delta)
-            ?? Math.min(1, rideProgress + delta / RED_SECONDS);
+            ?? Math.min(1, rideProgress + delta / RED_TRAVEL);
           targetAlternateDistance = redDistance(rideStart, rideFrom, rideProgress);
         }
       }
@@ -2582,7 +2584,6 @@ export default function BlackHoleExperience({release}: {release: () => void}) {
         exitMuted = intent.current === 'muted';
         trackRef.current?.finishRed();
         soundRequest.current++;
-        setSound('off');
         suppressZoomUntilKeyUp = true;
         exitFrameReady = false;
         destinationRequested = false;
@@ -2591,6 +2592,12 @@ export default function BlackHoleExperience({release}: {release: () => void}) {
 
       if (realityPhase === 'entering') {
         realityMix = Math.min(1, realityMix + delta / PORTAL_TRANSITION_SECONDS);
+        const lead = PORTAL_TRANSITION_SECONDS - RED_ENTRY;
+        if (realityMix * PORTAL_TRANSITION_SECONDS >= lead) {
+          trackRef.current?.enterRed();
+          const intro = trackRef.current?.entryTime();
+          if (intro != null) realityMix = Math.min(1, (lead+intro)/PORTAL_TRANSITION_SECONDS);
+        }
         if (!entryResetApplied && realityMix >= 0.5) {
           applyAlternateEntryPose();
           entryResetApplied = true;
@@ -2599,6 +2606,7 @@ export default function BlackHoleExperience({release}: {release: () => void}) {
       } else if (realityPhase === 'returning' && !destinationRequested) {
         if (exitFrameReady) {
           destinationRequested = true;
+          exitMuted = intent.current === 'muted';
           try {
             sessionStorage.setItem(PORTAL_ARRIVAL_KEY, String(Date.now()));
             if (exitMuted) sessionStorage.setItem('qua.portal-muted', String(Date.now()));
@@ -2626,7 +2634,9 @@ export default function BlackHoleExperience({release}: {release: () => void}) {
           }
           return;
         } else {
-          realityMix = Math.max(0.5, realityMix - delta / PORTAL_RETURN_SECONDS);
+          const elapsed = (1-realityMix)*PORTAL_RETURN_SECONDS+delta;
+          const exit = trackRef.current?.exitTime(elapsed) ?? elapsed;
+          realityMix = Math.max(0.5, 1-exit/PORTAL_RETURN_SECONDS);
           if (realityMix < 0.54) {
             const fade = 1 - THREE.MathUtils.smoothstep(realityMix, 0.5, 0.54);
             shell?.style.setProperty('--portal-exit-fade', String(fade));
