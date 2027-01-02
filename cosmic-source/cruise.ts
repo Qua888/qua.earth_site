@@ -2,7 +2,7 @@
 // turns stay on the bar even when the GPU drops frames or playback pauses.
 export const TURN_BEATS = 64;
 export const PASS_BEATS = TURN_BEATS * 2;
-export const SPHERE_START = 68;
+export const SPHERE_START = 52;
 export const SPHERE_END = SPHERE_START + 2 * 4;
 const SPHERE_MID = (SPHERE_START + SPHERE_END) / 2;
 const INNER_EASE = 3;
@@ -50,17 +50,18 @@ function turn(beat: number) {
 function radialPath(entry: number, outer: number, close: number) {
   const baseClose = close * PEAK_ZOOM;
   const zoomGain = Math.log(PEAK_ZOOM);
-  const beats = [0, 14, 22, 28, 34, 44, 51, 57, 62, SPHERE_START, SPHERE_MID, SPHERE_END, 82, 87, 90, 104, 116, 128];
-  // Scale both shoulders with the closest approach so a portrait pass
-  // never overshoots its framing or flattens out before the turn.
-  const approach = (fraction: number) => entry * (baseClose / entry) ** fraction;
-  const retreat = (fraction: number) => baseClose * (29 / baseClose) ** fraction;
-  // Cross the disk/sphere boundary (radius 38) at beats 57 and 87.
-  // Spread the extra travel across both shoulders of the two-bar arc.
-  const radii = [entry, approach(.25), approach(.66), baseClose,
-    retreat(.20), retreat(.585), retreat(.80), 38, 142,
-    outer * .86, outer, outer * .86, 136, 38, 30.5,
-    13 * (entry / 10.6) ** .65, 11 * (entry / 10.6) ** .85, entry];
+  const beats = [0, 12, 24, 38, 41, 46, SPHERE_START, SPHERE_MID, SPHERE_END,
+    66, 71, 77, 84, 94, 100, 106, 114, PASS_BEATS];
+  // Tall screens start close to radius 38. Let them enter the sphere
+  // field sooner so the opening always travels outward from the same view.
+  const portrait = (entry - 10.6) / (10.6 * 2.45);
+  const shoulder = (wide: number, tall: number) => wide + (tall - wide) * portrait;
+  const approach = (fraction: number) => baseClose * (29 / baseClose) ** fraction;
+  const retreat = (fraction: number) => entry * (baseClose / entry) ** fraction;
+  const radii = [entry, shoulder(16,41), shoulder(22,44), shoulder(30.5,46),
+    shoulder(38,52), shoulder(136,160), outer * .86, outer, outer * .86, 142, 38,
+    approach(.80), approach(.585), approach(.20), baseClose,
+    retreat(.66), retreat(.25), entry];
   const values = radii.map(Math.log);
   const rates = beats.slice(1).map((t, i) => (values[i+1] - values[i]) / (t - beats[i]));
   const slopes = beats.map((_, i) => {
@@ -81,15 +82,15 @@ function radialPath(entry: number, outer: number, close: number) {
     for (let i = end - 1; i > start; i--) slopes[i] -= weights[i] * slopes[i + 1];
   }
   const mid = beats.indexOf(SPHERE_MID);
-  smoothPass(beats.indexOf(44), mid);
-  smoothPass(mid, beats.indexOf(90));
+  smoothPass(beats.indexOf(38), mid);
+  smoothPass(mid, beats.indexOf(84));
   return (beat: number) => {
     const i = beats.findIndex(t => t > beat) - 1;
     const length = beats[i + 1] - beats[i];
     const t = (beat - beats[i]) / length;
     // Ease in the extra magnification for the near pass only. Rejoin the
     // original path before the camera crosses the plane of the disk.
-    const peak = smooth(1 - Math.abs(beat - 28) / 14);
+    const peak = smooth(1 - Math.abs(beat - 100) / 14);
     return values[i] - zoomGain * peak + (values[i + 1] - values[i]) * smooth(t)
       + length * t * (1 - t) * ((1 - t) * slopes[i] - t * slopes[i + 1]);
   };
@@ -99,29 +100,20 @@ function flightPath(entry: number, outer: number, close: number) {
   const distance = radialPath(entry, outer, close);
   return (musicBeat: number) => {
     const beat = musicBeat % PASS_BEATS;
-    // Cross the bright disk plane well outside its rim, never through it.
-    // Carry the climb across the inner turn with a matching slope on both
-    // sides. Start descending just before the zoom reverses at beat 28.
-    const rise = Math.min(1, beat / 16);
-    const climbRate = 0.022;
-    // Join the next climb one beat early to carry momentum through the turn.
-    const descent = Math.min(1, Math.max(0, (beat - 117) / 10));
-    const elevation = 0.084 + 0.66 * smooth(rise)
-      + climbRate * 16 * rise * (1 - rise) ** 2
-      - 1.38 * smooth((beat - 24) / 36)
-      + 0.16 * smooth((beat - 61) / 14)
-      // Skim over the nearer crystal as the second layer comes into view.
-      - 0.05 * smooth((beat - 46) / 9) + 0.145 * smooth((beat - 54) / 6.5) - 0.095 * smooth((beat - 71) / 9)
-      + 0.946 * smooth((beat - 86) / 26)
-      - (0.386 + climbRate) * smooth(descent)
-      - climbRate * 10 * descent ** 2 * (1 - descent)
-      + climbRate * Math.max(0, beat - 127);
-    // Spread each half-roll over the approach and departure so the
-    // shorter visit never speeds up the camera roll.
-    const roll = -0.23 * smooth((beat - 46) / 10)
-      + (Math.PI + 0.23) * smooth((beat - (SPHERE_MID - 16)) / 16)
-      + 0.22 * smooth((beat - 66) / 12)
-      + (Math.PI - 0.22) * smooth((beat - SPHERE_MID) / 16);
+    // Clear the first crystal column before descending through the disk
+    // plane. Keep the bank and rolls aligned with the reversed flyby.
+    const elevation = 0.084 + 0.386 * smooth(beat / 11)
+      - 0.946 * smooth((beat - 11) / 18)
+      + 0.095 * smooth((beat - 48) / 9)
+      - 0.16 * smooth((beat - 53) / 14)
+      - 0.145 * smooth((beat - 67.5) / 6.5)
+      + 0.05 * smooth((beat - 73) / 9)
+      + 1.38 * smooth((beat - 68) / 36)
+      - 0.66 * smooth((beat - 112) / 16);
+    const roll = (Math.PI - 0.22) * smooth((beat - (SPHERE_MID - 16)) / 16)
+      + 0.22 * smooth((beat - 50) / 12)
+      + (Math.PI + 0.23) * smooth((beat - SPHERE_MID) / 16)
+      - 0.23 * smooth((beat - 72) / 10);
     return { turn: turn(beat), logRadius: distance(beat), elevation, roll };
   };
 }

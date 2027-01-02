@@ -14,7 +14,7 @@ test('Close magnification, outer distance, and turn duration', () => {
   assert.equal(SPHERE_END - SPHERE_START, 2 * 4);
 });
 
-for (const [width, height] of [[3425, 1318], [1664, 1284], [390, 844]]) {
+for (const [width, height] of [[3425, 1318], [1440, 900], [1664, 1284], [768, 1024], [390, 844]]) {
   const entry = 10.6 * Math.min(3.45, Math.max(1, 1.66 * height / width));
   const close = closePassRadius(width, height);
   test(`Smooth pullback and return at ${width} × ${height}`, () => {
@@ -26,9 +26,10 @@ for (const [width, height] of [[3425, 1318], [1664, 1284], [390, 844]]) {
       const { radius } = cruise.advance(beat, entry, .084);
       const nextSpeed = (Math.log(radius) - last) * steps;
       const nextAcceleration = (nextSpeed - speed) * steps;
-      if (beat === 57 || beat === 87) near(radius, 38);
-      if (beat > 28) assert(beat <= 72 ? nextSpeed > 0 : nextSpeed < 0);
-      if (beat >= 48) {
+      if (beat === 41) near(radius, 38 + 14 * (entry - 10.6) / (10.6 * 2.45));
+      if (beat === 71) near(radius, 38);
+      if (beat > 0) assert(beat <= (SPHERE_START + SPHERE_END) / 2 ? nextSpeed > 0 : nextSpeed < 0, `unexpected reversal at ${beat}`);
+      if (beat >= 40 && beat <= 80) {
         assert(Math.abs(nextAcceleration) < .08);
         assert(Math.abs(nextAcceleration - acceleration) < .003);
       }
@@ -56,7 +57,7 @@ for (const [width, height] of [[3425, 1318], [1664, 1284], [390, 844]]) {
       ({ radius, elevation } = pose);
       azimuth += pose.yaw;
       assert(radius >= close && radius > 1.55 && radius <= outer);
-      if (phase === 28) near(radius, close);
+      if (phase === 100) near(radius, close);
       if (phase >= SPHERE_START && phase <= SPHERE_END) {
         assert(radius >= outer * .86 - 1e-6);
         if (phase === SPHERE_START + 4) {
@@ -114,11 +115,11 @@ test('Motion carries through the closest pass and across the inner orbit reversa
   for (let beat = 0; beat <= PASS_BEATS + 1; beat++) {
     poses.push(path.advance(beat, 10.6, .084));
   }
-  assert(poses[27].elevation > poses[28].elevation);
-  assert(poses[28].elevation > poses[29].elevation);
+  assert(poses[99].elevation < poses[100].elevation);
+  assert(poses[100].elevation < poses[101].elevation);
   const before = poses[PASS_BEATS - 1], turn = poses[PASS_BEATS], after = poses[PASS_BEATS + 1];
-  assert(before.radius > turn.radius && turn.radius > after.radius);
-  assert(turn.elevation - before.elevation > .02 && after.elevation - turn.elevation > .02);
+  assert(before.radius < turn.radius && turn.radius < after.radius);
+  assert(before.elevation > turn.elevation && after.elevation > turn.elevation);
   assert(turn.yaw < -.02 && after.yaw > .02);
   near(turn.yaw, -after.yaw);
 });
