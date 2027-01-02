@@ -803,6 +803,8 @@ const fragmentShader = /* glsl */ `
     return vec4(emission, opacity * 0.82);
   }
 
+  const float TIDAL_SEA = -1.53846;
+
   // Beyond the familiar chamber: a finite tidal cathedral, assembled from
   // seventeen analytic glass frames rather than additional ray-marched rooms.
   vec3 tidalFrame(
@@ -822,7 +824,7 @@ const fragmentShader = /* glsl */ `
       float totalDistance = traveled + distance;
       vec3 worldPoint = origin + ray * totalDistance;
       // The sea clips submerged frame segments; its mirror uses the same test.
-      if (totalDistance < limit && worldPoint.y * sceneScale >= -1.53846) {
+      if (totalDistance < limit && worldPoint.y * sceneScale >= TIDAL_SEA) {
         float edgeWidth = max(size * 0.011, totalDistance / max(uResolution.y, 1.0) * 1.5);
         float line = exp2(-2.4 * pow(edge / edgeWidth, 2.0));
         float halo = exp2(-1.2 * edge / max(size * 0.075, edgeWidth));
@@ -876,10 +878,14 @@ const fragmentShader = /* glsl */ `
       float reveal = smoothstep(n * 0.65 + 0.5, n * 0.65 + 1.35, journey);
       if (reveal < 0.001) continue;
       float sign = mod(n, 2.0) < 0.5 ? 1.0 : -1.0;
-      vec2 turn = vec2(n * 0.366 + sign * (sin(uBoxTurn.x) * 0.11 + uAltBeat * 0.004),
-        n * 0.284 + sign * (sin(uBoxTurn.y) * 0.09 + uAltBeat * 0.003));
-      turn += vec2(gathering * 0.9, gathering * 0.38);
-      emission += tidalFrame(origin / scale, ray, vec3(0.0), size,
+      // The lake must bisect each large cube along a symmetry plane.
+      // Alternating flat and diagonal cuts preserve full square faces
+      // across the reflection, even while the frames turn about vertical.
+      float yaw = n * 0.366 + sign * (sin(uBoxTurn.x) * 0.11 + uAltBeat * 0.004)
+        + gathering * 0.9;
+      vec2 turn = vec2(yaw, mod(n, 2.0) * 0.7853981634);
+      vec3 center = vec3(0.0, TIDAL_SEA / scale, 0.0);
+      emission += tidalFrame(origin / scale, ray, center, size,
         turn, n * 1.618 + 3.0, limit / scale, reflection, scale) * reveal;
     }
     return emission;
@@ -895,7 +901,7 @@ const fragmentShader = /* glsl */ `
   }
 
   vec3 tidalJourney(vec3 ray, float journey) {
-    const float SEA = -1.53846;
+    const float SEA = TIDAL_SEA;
     // Coordinate sizes stay modest even at the outermost architectural span.
     float distance = 3.46153846 * exp(journey);
     vec3 direction = normalize(uCameraPosition);
